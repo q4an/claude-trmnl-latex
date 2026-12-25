@@ -1,11 +1,14 @@
-import type { FsEntry } from 'claude-code'
-import { expect, test } from 'claude-code/testing'
+import type { Chunk, FsEntry } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { overflow } from '../hooks/cache'
+import { withLatex } from '../hooks/copy'
 import { blocks } from '../hooks/flow'
 import { refusal } from '../hooks/guard'
+import { settled } from '../hooks/live'
 import { fit, hexColour, segments, stemOf } from '../hooks/math'
+import { piecesOf } from '../hooks/pieces'
 import { readSettings } from '../hooks/settings'
 import { decide, drawsImages } from '../hooks/terminal'
 import { asText, inline, unicode } from '../hooks/unicode'
@@ -150,6 +153,8 @@ test('options are read with defaults, and numbers are held to their range', () =
     scale: 1,
     inlineScale: 1,
     weight: 'normal',
+    live: true,
+    copySelection: true,
     cacheBytes: 100 * 1024 * 1024,
   })
   expect(
@@ -161,6 +166,8 @@ test('options are read with defaults, and numbers are held to their range', () =
     scale: 2,
     inlineScale: 1,
     weight: 'bold',
+    live: true,
+    copySelection: true,
     cacheBytes: 1024 * 1024,
   })
   expect(readSettings({ images: 'sometimes', scale: 'big', weight: 'heavy' })).toMatchObject({
@@ -300,6 +307,7 @@ const CACHE = '/home/a/.cache/trmnl-latex'
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 
 type Machine = {
+  clipboard?: { text: string }
   env?: Record<string, string>
   theme?: string
   /** Text files the plugin reads, by path; any other text read answers '{}'. */
@@ -356,6 +364,7 @@ function machine(on: Parameters<TestBody>[1], setup: Machine = {}) {
       if (++colourReads <= (setup.colourRejects ?? 0)) throw new Error('the dispatch was abandoned')
       return { value: { ...DONE, stdout: 'font-size = 9\nforeground = #CDF2E3\n' } }
     }
+    if (e.argv[0] === 'wl-paste') return { value: { ...DONE, stdout: setup.clipboard?.text ?? '' } }
     if (e.argv[0] === 'rm') return { value: { ...DONE, stdout: '' } }
     if (e.argv[2] === '--check') {
       if (++checks <= (setup.checkRejects ?? 0)) throw new Error('the dispatch was abandoned')
@@ -724,4 +733,127 @@ test('/math-size redraws a reply that shows, and refuses a size out of range', a
   await ui.find({ type: 'Image' })
   expect(renders().slice(2).map(run => [run.argv[5], run.argv[6]])).toContainEqual(['inline', '1.4'])
   expect(renders().slice(2).map(run => [run.argv[5], run.argv[6]])).toContainEqual(['display', '1.5'])
+})
+
+test('a reply that is being written shows up to its unfinished formula', () => {
+  const cases: [string, string][] = [
+    ['Let $x$ be', 'Let $x$ be'],
+    ['Let $x + ', 'Let '],
+    ['So:\n\n$$\\frac{1}{2', 'So:\n\n'],
+    ['So:\n\n$', 'So:\n\n'],
+    ['So $$a$$ and \\[ b', 'So $$a$$ and '],
+    ['By \\(a\\) and \\(b', 'By \\(a\\) and '],
+    ['\\begin{align} a', ''],
+    ['It costs $5 and', 'It costs $5 and'],
+    ['```sh\necho $$ $x', '```sh\necho $$ $x'],
+    ['Run `echo $x` now', 'Run `echo $x` now'],
+  ]
+  for (const [text, shown] of cases) expect(settled(text)).toBe(shown)
+})
+
+test('a selection becomes the text of the reply, with its formulas as LaTeX', () => {
+  const reply = 'Let $x$ and $y^2$ be **real**, so:\n\n$$a = b$$\n\nThen $x$.\n\n## A **bold** title\n\n- item $z$, too\n- last $x$ and $w$'
+  const copy = (selected: string) => withLatex(selected, piecesOf(reply, 'image'), tex => tex !== '\\(w\\)')
+  // Claude Code leaves the pictures out and keeps the lines the terminal wrapped.
+  expect(copy('Let  and  be\n   real')).toBe('Let $x$ and $y^2$ be real')
+  expect(copy('real, so:\n\n\n\n\nThen')).toBe('real, so:\n\n$$a = b$$\n\nThen')
+  // A blank at the end is where a formula stood; punctuation after it says so too.
+  expect(copy('so:\n\n\n')).toBe('so:\n\n$$a = b$$')
+  expect(copy('Then .')).toBe('Then $x$.')
+  expect(copy('Then .\n\nA bold title\n\n- item ')).toBe('Then $x$.\n\n## A **bold** title\n\n- item $z$')
+  // $w$ was drawn as its source.
+  expect(copy('last  and $w$')).toBe('last $x$ and $w$')
+  // No formula in it, no words in it, words of another reply, and words that stand in two places.
+  for (const other of ['Let', 'be real', '\n\n\n', 'other ', 'and ']) expect(copy(other)).toBeUndefined()
+})
+
+test('in fullscreen, a selection that was copied is copied again with its LaTeX, and other text is left alone', async ($, on) => {
+  const clip = { text: 'something else' }
+  machine(on, { clipboard: clip })
+  const copied: string[] = []
+  on('session.start', () => ({ cwd: '/work' }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.selection', () => ({ value: { text: 'Let  be', requestId: MESSAGE.requestId } }))
+  on('ui.copy', ($, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true } }
+  })
+  const clock = mock.clock(on)
+  await $.ui.mount({ ...MESSAGE, props: { text: 'Let $x$ be', isFirstOfReply: true } })
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await clock.advance(400)
+  expect(copied).toEqual([])
+  clip.text = 'Let  be'
+  await clock.advance(400)
+  await clock.advance(400)
+  expect(copied).toEqual(['Let $x$ be'])
+})
+
+const STEP = { turnId: 't1', index: 0, model: 'm', messageCount: 1 }
+const said = (text: string): Chunk<'turn.step'> => ({ kind: 'text', index: 0, text })
+
+async function settle() {
+  for (let i = 0; i < 300; i++) await Promise.resolve()
+}
+
+test('while Claude writes, the text shows typeset and reaches the engine unchanged', async ($, on) => {
+  machine(on)
+  on('session.surfaces', () => ({ value: ['terminal'] as const }))
+  on('ui.place', () => ({ value: { isPlaced: true, requestId: 'row' } }))
+  on('ui.render', { component: 'Placed' }, () => ({ type: 'Text', props: {}, children: ['empty row'] }))
+  let open = () => {}
+  const gate = new Promise<void>(resolve => (open = resolve))
+  const chunks: Chunk<'turn.step'>[] = [said('Let $x^2$ grow, and $y'), said(' + 1$ too.')]
+  on('turn.step', async function* () {
+    yield chunks[0]!
+    await gate
+    yield chunks[1]!
+    yield { kind: 'stop', stopReason: 'end_turn', usage: null } as const
+    return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  const row = await $.ui.mount({ ...MESSAGE, plugin: 'trmnl-latex', component: 'Placed', props: { id: 'live-t1-0-0', plugin: 'trmnl-latex' } })
+  const stream = $.turn.step(STEP)[Symbol.asyncIterator]()
+  const first = stream.next()
+  await settle()
+  const drawn = JSON.stringify(await row.drawn())
+  expect(drawn).toContain('$x^2$')
+  expect(drawn).toContain('grow,')
+  expect(drawn).not.toContain('$y')
+  open()
+  const got = [(await first).value]
+  for (let one = await stream.next(); !one.done; one = await stream.next()) got.push(one.value)
+  expect(got.slice(0, 2)).toEqual(chunks)
+  await settle()
+  expect(JSON.stringify(await row.drawn())).toContain('empty row')
+})
+
+test('a reply cut short keeps the text that had arrived', async ($, on) => {
+  machine(on)
+  on('session.surfaces', () => ({ value: ['terminal'] as const }))
+  on('ui.place', () => ({ value: { isPlaced: true, requestId: 'row' } }))
+  on('turn.step', async function* () {
+    yield said('Half a')
+    throw new Error('cut')
+  })
+  const got: unknown[] = []
+  try {
+    for await (const chunk of $.turn.step(STEP)) got.push(chunk)
+  } catch {}
+  expect(got).toEqual([said('Half a')])
+})
+
+test('with live=false, or no terminal, no text is held back', { options: { live: false } }, async ($, on) => {
+  machine(on)
+  const placed: string[] = []
+  on('ui.place', ($, e) => {
+    placed.push(e.id)
+    return { value: { isPlaced: true, requestId: 'row' } }
+  })
+  on('turn.step', async function* () {
+    yield said('$x$')
+    return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  for await (const _ of $.turn.step(STEP));
+  expect(placed).toEqual([])
 })

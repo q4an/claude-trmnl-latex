@@ -8,7 +8,7 @@
     {
       "name": "trmnl-latex",
       "source": "./",
-      "description": "LaTeX math in Claude's replies, typeset in the terminal: click a formula to copy its source, and set its size with /math-size",
+      "description": "LaTeX math in Claude's replies, typeset in the terminal while Claude writes: click a formula or select text to copy the LaTeX, and set the size with /math-size",
       "category": "productivity",
       "tags": [
         "latex",

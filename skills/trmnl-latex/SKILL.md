@@ -30,3 +30,11 @@ Check in this order, and stop at the first that fails.
 ## A click does not copy
 
 Clicks reach the plugin only in the fullscreen layout. Ask the user to run `/tui fullscreen`. A change to the plugin or its settings needs a restart of Claude Code.
+
+## A selection is copied without its LaTeX
+
+This also needs the fullscreen layout, and `wl-paste`, `pbpaste` or `xclip`. The selection must lie in one reply and hold at least one word. Check that `copySelection` is on in `/config`.
+
+## The text of a reply comes late
+
+While Claude writes, the plugin holds the text back and draws it typeset. If a reply shows only at its end, turn off `live` in `/config` and restart Claude Code.

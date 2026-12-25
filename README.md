@@ -2,7 +2,11 @@
 
 Typeset LaTeX math in the replies of Claude Code, inside the terminal. Click a formula to copy its LaTeX source.
 
+![A reply in the terminal: its formulas appear typeset while Claude writes, a click copies one, and a mouse selection is copied with its LaTeX](docs/demo.gif)
+
+- **Typeset while Claude writes.** A formula appears when it is complete, and its source never shows.
 - **Click to copy.** A click on a formula puts its source (`$...$` or `$$...$$`) on the clipboard.
+- **Select to copy.** A mouse selection is copied with its formulas as LaTeX, ready for your notes.
 - **Sizes.** `/math-size` sets the size of inline and display math.
 - **Safe.** Only known math commands reach LaTeX, and nothing leaves your computer.
 
@@ -41,6 +45,7 @@ Then restart Claude Code.
 | To | Do this |
 | --- | --- |
 | Copy a formula | Click it. This needs the fullscreen layout: `/tui fullscreen` |
+| Copy text with its formulas | Select it with the mouse, in the fullscreen layout too. A message says when the LaTeX is on the clipboard |
 | Make inline math larger | `/math-size 1.4` |
 | Make display math larger | `/math-size display 1.5` |
 | See the sizes | `/math-size` |
@@ -59,6 +64,8 @@ Change them in `/config`.
 | `inlineScale` | 0.5 to 2 | 1 | Size of inline math |
 | `scale` | 0.5 to 2 | 1 | Size of display math |
 | `weight` | `normal`, `bold` | `normal` | Weight of the strokes |
+| `live` | `true`, `false` | `true` | Typesets a reply while it is being written |
+| `copySelection` | `true`, `false` | `true` | Copies a mouse selection with its LaTeX |
 | `promptSection` | `true`, `false` | `true` | Tells Claude that math is typeset |
 | `cacheSizeMB` | 1 to 10000 | 100 | Limit of the picture cache |
 
@@ -66,11 +73,13 @@ Change them in `/config`.
 
 - An inline formula is at most one text row tall. A fraction or a tall index is pressed back into the row, whatever the size. Put tall formulas in display math.
 - A click copies the whole formula. A part of it cannot be selected, because it is a picture.
+- A selection gets its LaTeX when it lies in one reply and holds at least one word. When the same words stand in the reply twice, beside different formulas, the copy stays as Claude Code made it. To copy one formula alone, click it.
+- At the edge of a selection the plugin cannot always tell whether a formula was selected. Then it includes the formula.
 - Inline math in a table, a heading or a quote is Unicode text and cannot be clicked.
 
 ## Privacy and safety
 
-Everything runs on your computer. The plugin sends nothing over the network. It writes pictures to `~/.cache/trmnl-latex/`, and it puts a formula on the clipboard only when you click it. A formula goes to LaTeX only when every command in it is on a list of known math commands (`hooks/commands.ts`).
+Everything runs on your computer. The plugin sends nothing over the network. It writes pictures to `~/.cache/trmnl-latex/`, and it writes to the clipboard only when you click a formula or select text that holds one. After such a selection it reads the clipboard for up to 10 seconds, with `wl-paste`, `pbpaste` or `xclip`, to replace the copy that Claude Code made and nothing else. `copySelection` turns that off. A formula goes to LaTeX only when every command in it is on a list of known math commands (`hooks/commands.ts`).
 
 ## Develop
 

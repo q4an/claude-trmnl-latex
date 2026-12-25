@@ -14,6 +14,10 @@ export type Settings = {
   inlineScale: number
   /** bold: every formula is set in the bold math fonts, whose strokes are heavier. */
   weight: 'normal' | 'bold'
+  /** Whether math is typeset while Claude is still writing. */
+  live: boolean
+  /** Whether a mouse selection is copied with its formulas as LaTeX. */
+  copySelection: boolean
   /** The largest size of the picture cache, in bytes. */
   cacheBytes: number
 }
@@ -34,6 +38,8 @@ export function readSettings(options: PluginOptions): Settings {
     scale: between(options.scale, 0.5, 2, 1),
     inlineScale: between(options.inlineScale, 0.5, 2, 1),
     weight: oneOf(options.weight, ['normal', 'bold'], 'normal'),
+    live: options.live !== false,
+    copySelection: options.copySelection !== false,
     cacheBytes: between(options.cacheSizeMB, 1, 10000, 100) * 1024 * 1024,
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "trmnl-latex",
-  "version": "1.1.1",
-  "description": "LaTeX math in Claude's replies, typeset in the terminal: click a formula to copy its source, and set its size with /math-size",
+  "version": "1.2.0",
+  "description": "LaTeX math in Claude's replies, typeset in the terminal while Claude writes: click a formula or select text to copy the LaTeX, and set the size with /math-size",
   "author": {
     "name": "q4an",
     "url": "https://github.com/q4an"
@@ -61,6 +61,18 @@
       "title": "Size of inline math",
       "description": "A multiple of the default size, from 0.5 to 2. /math-size overrides it.",
       "default": 1
+    },
+    "live": {
+      "type": "boolean",
+      "title": "Typeset while Claude writes",
+      "description": "Draws the math of a reply while it is being written. Off, the source shows until each block of text ends.",
+      "default": true
+    },
+    "copySelection": {
+      "type": "boolean",
+      "title": "Copy a selection with its LaTeX",
+      "description": "In fullscreen, a mouse selection is copied with its formulas as LaTeX. For this the plugin reads the clipboard after you select text that holds a formula.",
+      "default": true
     }
   },
   "types": "./types/index.d.ts"

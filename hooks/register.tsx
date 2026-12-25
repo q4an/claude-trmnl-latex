@@ -1,22 +1,23 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { Chunk, EngineInterface, Register } from 'claude-code'
 
 import { overflow } from './cache'
-import { blocks } from './flow'
+import { withLatex } from './copy'
 import { refusal } from './guard'
-import type { Block, Item, Token } from './flow'
+import type { Item, Token } from './flow'
+import { settled } from './live'
 import { fit, hexColour, segments, stemOf } from './math'
 import type { Cells } from './math'
+import { piecesOf } from './pieces'
+import type { Piece } from './pieces'
 import { readSettings } from './settings'
 import type { Settings } from './settings'
 import { decide } from './terminal'
 import type { Drawing, Terminal } from './terminal'
 import { asText, inline, inlineMath } from './unicode'
-import type { Sizes } from '../types'
+import type { Live, Sizes } from '../types'
 
 type Mode = 'display' | 'inline'
-/** One piece of a reply, top to bottom: a block of its text, or a display formula between two. */
-type Piece = Block | { kind: 'display'; tex: string; source: string }
 /** `png` holds the picture's bytes, base64, when the terminal cannot read this machine's files. */
 type Formula = { status: 'ready'; path: string; cells: Cells; png?: string } | { status: 'failed'; reason: string }
 /** A read of the text colour: `isAnswer` is false when the terminal could not be asked, and `value` is then a guess. */
@@ -28,6 +29,11 @@ const INDENT = 2
 const COLOUR_MS = 5000
 // A reply that needs more LaTeX runs than this is drawn as Unicode text, so a long derivation starts no flood of them.
 const MAX_FORMULAS = 60
+// The least time between two drawings of a reply that is being written.
+const LIVE_MS = 100
+// How often a selection is looked at, and how many looks one selection gets.
+const SELECTION_MS = 400
+const SELECTION_LOOKS = 25
 
 function section(inlineMath: Settings['inline']) {
   const inlineText =
@@ -45,6 +51,7 @@ function section(inlineMath: Settings['inline']) {
 }
 
 const sizes = atom({ plugin: 'trmnl-latex', key: 'sizes' } as const, {})
+const live = atom({ plugin: 'trmnl-latex', key: 'live' } as const, { id: '', text: '', isFirst: false })
 
 let settings: Settings = readSettings({})
 let session: Promise<Drawing> | undefined
@@ -52,6 +59,8 @@ let cache: Promise<string> | undefined
 // The last colour that was read to its end. A read that fails or is cut short leaves it standing.
 let colour: { readAt: number; value: string } | undefined
 const formulas = new Map<string, Promise<Formula>>()
+// The replies on screen, by the id a selection names its row by, so a selection can be read back as LaTeX.
+const replies = new Map<string, { pieces: readonly Piece[]; pictures: ReadonlySet<string> }>()
 
 // The glyphs are drawn over a transparent background in the colour Claude Code gives a reply's
 // text: a custom theme's `text`, and under a built-in theme the terminal's own foreground.
@@ -193,14 +202,8 @@ function elements($: EngineInterface, e: Parameters<EngineInterface['ui']['resol
   return $.ui.resolve(e)
 }
 
-/** How to draw each piece, once every formula among them has its picture. Only fullscreen reports clicks. */
-async function drawer(
-  $: EngineInterface,
-  { Box, Button, Image, Markdown, Text }: Elements,
-  pieces: readonly Piece[],
-  { room, foreground, bytes, clickable }: { room: number; foreground: string; bytes: boolean; clickable: boolean },
-) {
-  // Every formula is rendered before the tree is built, so the drawing below is synchronous.
+/** Every formula of the pieces, rendered or refused, by its LaTeX. */
+async function typeset($: EngineInterface, pieces: readonly Piece[], foreground: string, bytes: boolean): Promise<Map<string, Formula>> {
   const made = new Map<string, Formula>()
   const wanted = pieces.flatMap((piece): [string, Mode][] => {
     if (piece.kind === 'display') return [[piece.tex, 'display']]
@@ -210,12 +213,26 @@ async function drawer(
   const chosen = await read($, sizes)
   const scaleOf = (mode: Mode) => (mode === 'display' ? (chosen.display ?? settings.scale) : (chosen.inline ?? settings.inlineScale))
   await Promise.all(wanted.map(async ([tex, mode]) => made.set(tex, await formula($, tex, foreground, mode, scaleOf(mode), bytes))))
+  return made
+}
+
+/** How to draw each piece, once every formula among them has its picture. Only fullscreen reports clicks. */
+async function drawer(
+  $: EngineInterface,
+  { Box, Button, Image, Markdown, Text }: Elements,
+  pieces: readonly Piece[],
+  { room, foreground, bytes, clickable }: { room: number; foreground: string; bytes: boolean; clickable: boolean },
+) {
+  // Every formula is rendered before the tree is built, so the drawing below is synchronous.
+  const made = await typeset($, pieces, foreground, bytes)
+  const pictures = new Set<string>()
 
   let drawn = 0
   const picture = (tex: string, source: string) => {
     const result = made.get(tex)
     if (result?.status !== 'ready') return undefined
     const { columns, rows } = fit(result.cells, clickable ? room - 1 : room)
+    pictures.add(tex)
     const image = result.png === undefined ? { file: result.path, format: 'png' as const } : { png: result.png }
     const shown = <Image source={image} columns={columns} rows={rows} alt={source} />
     if (!clickable) return shown
@@ -271,15 +288,57 @@ async function drawer(
       )
     )
   }
-  return draw
+  return { draw, pictures }
 }
 
-/** A text's pieces, top to bottom. */
-function piecesOf(text: string): Piece[] {
-  return segments(text).flatMap((part): Piece[] => {
-    if (part.kind === 'math') return [{ kind: 'display', tex: part.tex, source: part.source }]
-    return settings.inline === 'image' ? blocks(part.text) : [{ kind: 'markdown', text: inline(part.text) }]
-  })
+/** The number of LaTeX runs a text needs. */
+function runsOf(text: string): number {
+  const parts = segments(text)
+  const inlines = settings.inline === 'image' ? parts.flatMap(part => (part.kind === 'text' ? inlineMath(part.text) : [])) : []
+  return new Set([...inlines, ...parts.flatMap(part => (part.kind === 'math' ? [part.tex] : []))]).size
+}
+
+// The clipboard as text, by the first of the system's own tools that answers.
+async function clipboard($: EngineInterface): Promise<string | undefined> {
+  for (const argv of [['wl-paste', '-n', '-t', 'text'], ['pbpaste'], ['xclip', '-o', '-selection', 'clipboard']]) {
+    const ran = await $.process.run(argv, { timeoutMs: 2000 }).catch(() => undefined)
+    if (ran?.exitCode === 0) return ran.stdout
+  }
+  return undefined
+}
+
+/**
+ * One look at the selection, on a timer. Claude Code copies a selection itself, without
+ * the pictures. Once the clipboard holds that very text, the LaTeX takes its place, so
+ * nothing that another program copied is ever replaced.
+ */
+function selectionWatcher($: EngineInterface): () => Promise<void> {
+  let last = ''
+  let latex: string | undefined
+  let looks = 0
+  let isBusy = false
+  return async () => {
+    if (isBusy) return
+    isBusy = true
+    try {
+      const selected = await $.ui.selection()
+      const text = selected?.text ?? ''
+      if (text !== last) {
+        last = text
+        const reply = replies.get(selected?.requestId ?? '')
+        latex = reply && withLatex(text, reply.pieces, tex => reply.pictures.has(tex))
+        looks = latex === undefined ? 0 : SELECTION_LOOKS
+      }
+      if (latex === undefined || looks === 0) return
+      looks--
+      if ((await clipboard($))?.trimEnd() !== text.trimEnd()) return
+      looks = 0
+      const copied = await $.ui.copy({ text: latex, surface: 'terminal' })
+      if (copied.isCopied) $.ui.toast('Copied with the math as LaTeX')
+    } finally {
+      isBusy = false
+    }
+  }
 }
 
 const HELP = 'Usage: /math-size 1.4 (inline) · /math-size display 1.5 · /math-size reset. A size is from 0.5 to 2.'
@@ -318,7 +377,11 @@ export const register: Register = (on, options) => {
         aliases: ['formul-boyut'],
         immediate: true,
       })
-      await drawing($)
+      const how = await drawing($)
+      if (how.kind === 'images' && settings.copySelection) {
+        const look = selectionWatcher($)
+        $.clock.every(SELECTION_MS, () => void look().catch(() => undefined))
+      }
     }
     return started
   })
@@ -332,19 +395,110 @@ export const register: Register = (on, options) => {
     return { sections: [...composed.sections, section(settings.inline)] }
   })
 
+  // While Claude writes, a block of text is held back from the engine, which would draw its source, and
+  // drawn typeset in a row placed where the reply is being written. At its end the block goes on
+  // unchanged, the engine draws it, and the row empties.
+  on('turn.step', async function* ($, e, next) {
+    const isDrawn = settings.live && e.agentId === undefined && (await $.session.surfaces()).includes('terminal')
+    const how = isDrawn ? await drawing($) : undefined
+    if (how?.kind !== 'images') return yield* next(e)
+    type Held = { id: string; index: number; text: string; isFirst: boolean; isDone: boolean; isBusy: boolean; drawnAt: number; chunks: Chunk<'turn.step'>[] }
+    let held: Held | undefined
+    let count = 0
+    const prepare = async (text: string) => {
+      const foreground = await currentColour($, next.signal)
+      if (foreground === undefined || runsOf(text) > MAX_FORMULAS) return
+      await typeset($, piecesOf(text, settings.inline), foreground, how.source === 'bytes')
+    }
+    // Each piece of text that arrives asks for a drawing. A timer here would use up the hook's time on a long reply.
+    const show = async (block: Held) => {
+      if (block.isBusy || Date.now() - block.drawnAt < LIVE_MS) return
+      block.isBusy = true
+      try {
+        const text = settled(block.text)
+        // The pictures are made here, since a draw is cut short when the next one starts.
+        await prepare(text)
+        if (block.isDone) return
+        await update($, live, () => ({ id: block.id, text, isFirst: block.isFirst }))
+        block.drawnAt = Date.now()
+      } finally {
+        block.isBusy = false
+      }
+    }
+    const release = async function* () {
+      if (held === undefined) return
+      const block = held
+      held = undefined
+      block.isDone = true
+      await prepare(block.text).catch(() => undefined)
+      yield* block.chunks
+      void update($, live, () => ({ id: '', text: '', isFirst: false })).catch(() => undefined)
+    }
+    try {
+      for await (const chunk of next(e)) {
+        if (held !== undefined && (chunk.kind === 'engine' || (chunk.kind === 'text' && chunk.index === held.index))) {
+          held.chunks.push(chunk)
+          if (chunk.kind === 'text') {
+            held.text += chunk.text
+            void show(held).catch(() => undefined)
+          }
+          continue
+        }
+        yield* release()
+        const id = `live-${e.turnId}-${e.index}-${count}`
+        if (chunk.kind !== 'text' || !(await $.ui.place({ id }).catch(() => undefined))?.isPlaced) {
+          yield chunk
+          continue
+        }
+        held = { id, index: chunk.index, text: chunk.text, isFirst: count++ === 0, isDone: false, isBusy: false, drawnAt: 0, chunks: [chunk] }
+        void show(held).catch(() => undefined)
+      }
+    } catch (error) {
+      // An interrupted reply keeps the text that had arrived.
+      yield* release()
+      throw error
+    }
+    yield* release()
+  })
+
+  on('ui.render', { component: 'Placed' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || e.props.plugin !== $.plugin.name) return next(e)
+    const now = await read($, live)
+    if (now.id !== e.props.id || now.text.trim() === '') return next(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Markdown, Text } = ui
+    const how = await drawing($)
+    const foreground = await currentColour($, next.signal)
+    const isTypeset = how.kind === 'images' && foreground !== undefined && runsOf(now.text) <= MAX_FORMULAS
+    const room = Math.max(8, (e.viewport?.columns ?? 80) - INDENT - 2)
+    const pieces = piecesOf(now.text, settings.inline)
+    const body = isTypeset
+      ? pieces.map((await drawer($, ui, pieces, { room, foreground, bytes: how.source === 'bytes', clickable: false })).draw)
+      : [<Markdown text={asText(now.text)} />]
+    return (
+      <Box flexDirection="row" marginTop={1}>
+        <Box width={INDENT} flexShrink={0}>
+          {now.isFirst && <Text>●</Text>}
+        </Box>
+        <Box flexDirection="column" rowGap={1} flexGrow={1} flexShrink={1}>
+          {body}
+        </Box>
+      </Box>
+    )
+  })
+
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
     if (e.surface !== 'terminal') return next(e)
     const parts = segments(e.props.text)
     const inlines = parts.flatMap(part => (part.kind === 'text' ? inlineMath(part.text) : []))
     const displays = parts.flatMap(part => (part.kind === 'math' ? [part.tex] : []))
     if (inlines.length + displays.length === 0) return next(e)
-    const runs = new Set([...displays, ...(settings.inline === 'image' ? inlines : [])]).size
     const how = await drawing($)
-    if (how.kind === 'text' || runs > MAX_FORMULAS) {
+    if (how.kind === 'text' || runsOf(e.props.text) > MAX_FORMULAS) {
       return next({ ...e, props: { ...e.props, text: asText(e.props.text) } })
     }
 
-    const pieces = piecesOf(e.props.text)
+    const pieces = piecesOf(e.props.text, settings.inline)
     if (pieces.every(piece => piece.kind === 'markdown')) {
       const text = inline(e.props.text)
       return next(text === e.props.text ? e : { ...e, props: { ...e.props, text } })
@@ -356,8 +510,14 @@ export const register: Register = (on, options) => {
     const foreground = await currentColour($, next.signal)
     if (foreground === undefined) return next(e)
 
-    const draw = await drawer($, ui, pieces, { room, foreground, bytes: how.source === 'bytes', clickable: e.viewport?.isFullscreen === true })
+    const { draw, pictures } = await drawer($, ui, pieces, { room, foreground, bytes: how.source === 'bytes', clickable: e.viewport?.isFullscreen === true })
 
+    if (e.requestId !== undefined) {
+      replies.delete(e.requestId)
+      replies.set(e.requestId, { pieces, pictures })
+      const [oldest] = replies.keys()
+      if (replies.size > 200 && oldest !== undefined) replies.delete(oldest)
+    }
     // The engine draws the reply's opening text itself, so the bullet and its spacing stay its own.
     const first = pieces[0]
     if (first?.kind === 'markdown') {
