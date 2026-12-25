@@ -1,6 +1,6 @@
 {
   "name": "trmnl-latex",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "LaTeX math in Claude's replies, typeset in the terminal: click a formula to copy its source, and set its size with /math-size",
   "author": {
     "name": "q4an",

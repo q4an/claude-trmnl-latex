@@ -1,6 +1,6 @@
 ---
 name: trmnl-latex
-description: Set up, adjust or troubleshoot typeset LaTeX math in the terminal, in Claude Code or with the trmnl-latex viewer for Codex CLI and Gemini CLI. Use when the user says that formulas show as source, as Unicode or too small in the terminal, that clicking a formula does not copy it, or asks to install, resize or configure trmnl-latex.
+description: Set up, adjust or troubleshoot typeset LaTeX math in the Claude Code terminal. Use when the user says that formulas show as source, as Unicode or too small in the terminal, that clicking a formula does not copy it, or asks to install, resize or configure trmnl-latex.
 ---
 
 # trmnl-latex
@@ -30,10 +30,3 @@ Check in this order, and stop at the first that fails.
 ## A click does not copy
 
 Clicks reach the plugin only in the fullscreen layout. Ask the user to run `/tui fullscreen`. A change to the plugin or its settings needs a restart of Claude Code.
-
-## Codex CLI and Gemini CLI
-
-These draw no pictures of their own for math, so `trmnl-latex codex` or `trmnl-latex gemini` shows their replies in a second window. The README has the install steps. When the viewer says that it waits for a reply:
-
-- Codex: check that `$CODEX_HOME` (or `~/.codex`) has a `sessions` folder. With several accounts, start the viewer with the same `CODEX_HOME` as Codex.
-- Gemini: the extension in `gemini/` must be linked, and only replies finished after that are shown.
