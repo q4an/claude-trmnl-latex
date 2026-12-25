@@ -49,7 +49,7 @@ read -r ci ri <<<"$(render '\(\sum_{j} \alpha_{ij} v_j\)' sum inline)"
 read -r cx rx <<<"$(render '\(x\)' x inline)"
 ((cx == 1 && rx == 1)) || fail "a single letter takes $cx x $rx cells, not 1 x 1"
 
-read -r ch rh <<<"$(printf '%s' '\(x\)' | TERM_LATEX_RESOLUTION=2 bin/render.sh "$cache" x-hires d8d8d8 inline)"
+read -r ch rh <<<"$(printf '%s' '\(x\)' | TRMNL_LATEX_RESOLUTION=2 bin/render.sh "$cache" x-hires d8d8d8 inline)"
 [[ $(size "$cache/x-hires.png") == "$((ch * 40)) $((rh * 80))" ]] || fail "resolution 2 does not double the cell"
 
 touch -t 200001010000 "$cache/euler.png"

@@ -1,13 +1,13 @@
 {
-  "name": "term-latex",
-  "version": "1.0.0",
+  "name": "trmnl-latex",
+  "version": "1.1.0",
   "description": "LaTeX math in Claude's replies, typeset in the terminal: click a formula to copy its source, and set its size with /math-size",
   "author": {
     "name": "q4an",
     "url": "https://github.com/q4an"
   },
-  "homepage": "https://github.com/q4an/term-latex",
-  "repository": "https://github.com/q4an/term-latex",
+  "homepage": "https://github.com/q4an/claude-trmnl-latex",
+  "repository": "https://github.com/q4an/claude-trmnl-latex",
   "license": "MIT",
   "keywords": [
     "latex",

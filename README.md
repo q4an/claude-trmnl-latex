@@ -1,17 +1,20 @@
-# term-latex
+# claude-trmnl-latex
 
-Typeset LaTeX math in the replies of Claude Code, inside the terminal. Click a formula to copy its LaTeX source.
+Typeset LaTeX math in the replies of Claude Code, Codex CLI and Gemini CLI, inside the terminal. Click a formula to copy its LaTeX source.
 
-term-latex is a fork of [claude-latex-math](https://github.com/atomashevic/claude-latex-math) by Aleksandar Tomasevic, version 0.4.0. The renderer, the parser and the safety checks are that project's work. This fork adds:
+| Agent | How it works |
+| --- | --- |
+| Claude Code | A plugin draws the formulas inside the reply |
+| Codex CLI, Gemini CLI | A viewer, `trmnl-latex`, shows the replies typeset in a split beside the agent, because neither lets a plugin draw in its replies |
 
-- **Click to copy.** In the fullscreen layout, a click on a formula puts its source (`$...$` or `$$...$$`) on the clipboard.
-- **`/math-size`.** Sets the size of inline and display math. The formulas on screen are drawn again at once, and the size is kept for later sessions.
-- **A size for inline math.** The original scales display math only.
-- **A skill** that helps Claude set the plugin up and find out why math is not drawn.
+- **Click to copy.** A click on a formula puts its source (`$...$` or `$$...$$`) on the clipboard.
+- **Sizes.** `/math-size` in Claude Code, `+` and `-` in the viewer.
+- **Safe.** Only known math commands reach LaTeX, and nothing leaves your computer.
 
 ## Requirements
 
-- A Claude Code version that runs mods. This fork is tested with 2.1.357.
+- For the Claude Code plugin: a version that runs mods. Tested with 2.1.357.
+- For the viewer: Python 3.9 or later.
 - [kitty](https://sw.kovidgoyal.net/kitty/) or [Ghostty](https://ghostty.org). Other terminals get Unicode text. tmux and screen are not supported.
 - `latex`, `dvipng` and `kpsewhich` from TeX Live, with `amsmath`, `amssymb`, `mathtools`, `bm` and `preview`.
 - ImageMagick, `bash` and `awk`.
@@ -22,13 +25,15 @@ term-latex is a fork of [claude-latex-math](https://github.com/atomashevic/claud
 | Debian, Ubuntu | `sudo apt install texlive-latex-recommended dvipng preview-latex-style imagemagick` |
 | macOS | `brew install --cask basictex`, `sudo tlmgr install dvipng preview mathtools`, `brew install imagemagick` |
 
-This fork is tested on Arch Linux with kitty only. Windows is not supported.
+Tested on Arch Linux with kitty only. Windows is not supported.
 
-## Install
+## Claude Code
+
+### Install
 
 ```bash
-claude plugin marketplace add q4an/term-latex
-claude plugin install term-latex@term-latex
+claude plugin marketplace add q4an/claude-trmnl-latex
+claude plugin install trmnl-latex@trmnl-latex
 ```
 
 If you have `latex-math` installed, disable it first, since both draw the same formulas:
@@ -39,7 +44,7 @@ claude plugin disable latex-math@claude-latex-math
 
 Then restart Claude Code.
 
-## Use
+### Use
 
 | To | Do this |
 | --- | --- |
@@ -51,7 +56,7 @@ Then restart Claude Code.
 
 A size is from 0.5 to 2. `/formul-boyut` is a Turkish alias of `/math-size`.
 
-## Settings
+### Settings
 
 Change them in `/config`.
 
@@ -65,15 +70,53 @@ Change them in `/config`.
 | `promptSection` | `true`, `false` | `true` | Tells Claude that math is typeset |
 | `cacheSizeMB` | 1 to 10000 | 100 | Limit of the picture cache |
 
-## Limits
+### Limits
 
 - An inline formula is at most one text row tall. A fraction or a tall index is pressed back into the row, whatever the size. Put tall formulas in display math.
 - A click copies the whole formula. A part of it cannot be selected, because it is a picture.
 - Inline math in a table, a heading or a quote is Unicode text and cannot be clicked.
 
+## Codex CLI and Gemini CLI
+
+Install the viewer:
+
+```bash
+git clone https://github.com/q4an/claude-trmnl-latex
+cd claude-trmnl-latex
+mkdir -p ~/.local/bin
+ln -s "$PWD/bin/trmnl-latex" ~/.local/bin/trmnl-latex
+```
+
+For Gemini CLI, also link the extension. Its hook hands each finished reply to the viewer:
+
+```bash
+gemini extensions link ./gemini
+```
+
+Codex needs nothing more: the viewer reads its session files, in `$CODEX_HOME` or `~/.codex`.
+
+Then run the viewer in a second terminal window, or in a split:
+
+```bash
+trmnl-latex codex            # in this window
+trmnl-latex codex --split    # beside this window: kitty with allow_remote_control on
+trmnl-latex gemini
+trmnl-latex notes.md         # any Markdown file
+```
+
+| Key | What it does |
+| --- | --- |
+| Click | Copy the formula |
+| `j` `k`, arrows, wheel, Space, `b` | Scroll |
+| `n` `p` | Next and previous reply |
+| `+` `-` | Size of the math |
+| `q` | Quit |
+
+The viewer follows the Codex session that was written to last, so with two sessions open it moves between them. The Gemini hook is written from the Gemini CLI documentation and is not yet tested in a live Gemini session.
+
 ## Privacy and safety
 
-Everything runs on your computer. The plugin sends nothing over the network. It writes pictures to `~/.cache/term-latex/`, and it puts a formula on the clipboard only when you click it. A formula goes to LaTeX only when every command in it is on a list of known math commands (`hooks/commands.ts`).
+Everything runs on your computer. The plugin sends nothing over the network. It writes pictures to `~/.cache/trmnl-latex/`, the Gemini hook keeps the last 20 replies there in a file that only you can read, and it puts a formula on the clipboard only when you click it. A formula goes to LaTeX only when every command in it is on a list of known math commands (`hooks/commands.ts`).
 
 ## Develop
 
@@ -81,8 +124,9 @@ Everything runs on your computer. The plugin sends nothing over the network. It 
 claude plugin validate .
 claude plugin test .
 bash tests/render.test.sh
+python3 tests/viewer_test.py
 ```
 
 ## License
 
-[MIT](LICENSE). Copyright of the original work: Aleksandar Tomasevic.
+[MIT](LICENSE)

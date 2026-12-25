@@ -35,7 +35,7 @@ function section(inlineMath: Settings['inline']) {
       ? 'Inline math (`$...$`) in a paragraph or a list item is drawn inside the line, one text row tall, so keep it to expressions that fit a line and put tall formulas (stacked fractions, matrices, sums with limits above and below) in display math. In a table, a heading or a quote, inline math is written as Unicode text instead.'
       : 'Inline math (`$...$`) is written as Unicode text, so keep it to short expressions (symbols, subscripts, superscripts, simple fractions) and put larger formulas in display math.'
   return {
-    id: 'term-latex:rendering',
+    id: 'trmnl-latex:rendering',
     scope: 'session',
     text: [
       '# Math rendering',
@@ -44,7 +44,7 @@ function section(inlineMath: Settings['inline']) {
   } as const
 }
 
-const sizes = atom({ plugin: 'term-latex', key: 'sizes' } as const, {})
+const sizes = atom({ plugin: 'trmnl-latex', key: 'sizes' } as const, {})
 
 let settings: Settings = readSettings({})
 let session: Promise<Drawing> | undefined
@@ -95,7 +95,7 @@ async function currentColour($: EngineInterface, signal: AbortSignal): Promise<s
 
 async function cacheDir($: EngineInterface): Promise<string> {
   const home = (await $.env.get('XDG_CACHE_HOME')) ?? `${await $.env.get('HOME')}/.cache`
-  return `${home}/term-latex`
+  return `${home}/trmnl-latex`
 }
 
 function listed(names: string): string {
@@ -130,7 +130,7 @@ async function start($: EngineInterface): Promise<Drawing> {
   })
   if (chosen.kind === 'text' && chosen.reason === 'missing') {
     $.ui.log(
-      `term-latex: ${listed(chosen.missing)} not found, so math is shown as Unicode text. The plugin's README lists what to install, under Requirements.`,
+      `trmnl-latex: ${listed(chosen.missing)} not found, so math is shown as Unicode text. The plugin's README lists what to install, under Requirements.`,
     )
   }
   await prune($).catch(() => undefined)

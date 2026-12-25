@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "trmnl-latex",
+            "type": "command",
+            "command": "python3 \"${extensionPath}/hooks/save-reply.py\"",
+            "timeout": 5000
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -3,6 +3,6 @@ export type Sizes = { inline?: number; display?: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'term-latex': { sizes: Sizes }
+    'trmnl-latex': { sizes: Sizes }
   }
 }

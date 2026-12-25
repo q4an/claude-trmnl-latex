@@ -286,7 +286,7 @@ test('the ^^ notation is refused', () => {
 })
 
 const MESSAGE = {
-  plugin: 'term-latex',
+  plugin: 'trmnl-latex',
   surface: 'terminal',
   component: 'AssistantMessage',
   requestId: 'message-1',
@@ -294,7 +294,7 @@ const MESSAGE = {
 } as const
 
 const DONE = { exitCode: 0, stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
-const CACHE = '/home/a/.cache/term-latex'
+const CACHE = '/home/a/.cache/trmnl-latex'
 
 // A whole PNG of one pixel: what every byte read of a picture answers.
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
@@ -508,7 +508,7 @@ test('when the renderer lacks its tools, one notice says so and math is Unicode 
     expect(await ui.find({ type: 'Text', text: 'engine: x²' })).toBeDefined()
   }
   expect(logs).toEqual([
-    "term-latex: latex and dvipng not found, so math is shown as Unicode text. The plugin's README lists what to install, under Requirements.",
+    "trmnl-latex: latex and dvipng not found, so math is shown as Unicode text. The plugin's README lists what to install, under Requirements.",
   ])
   expect(renders()).toEqual([])
 })
@@ -527,7 +527,7 @@ test('the system prompt tells Claude that math is typeset, on the terminal only'
   machine(on)
   intro(on)
   const composed = await $.prompt.compose({ ...COMPOSE, surfaces: ['terminal'] })
-  expect(composed.sections.map(section => section.id)).toEqual(['intro', 'term-latex:rendering'])
+  expect(composed.sections.map(section => section.id)).toEqual(['intro', 'trmnl-latex:rendering'])
   expect(composed.sections[1]?.text).toContain('is drawn inside the line, one text row tall')
   expect(await sectionIds($, 'desktop')).toEqual(['intro'])
 })

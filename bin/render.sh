@@ -11,7 +11,7 @@
 #
 # The formula is not checked here. LaTeX can read any file the user can, so the caller must pass only
 # formulas made of known math commands: hooks/guard.ts does that for the mod.
-# TERM_LATEX_RESOLUTION multiplies the pixels in a cell (default 1); the demo renders at 2.4.
+# TRMNL_LATEX_RESOLUTION multiplies the pixels in a cell (default 1); the demo renders at 2.4.
 set -euo pipefail
 
 # hooks/guard.ts checks a formula against these packages only: it reads backslash commands and ^^.
@@ -50,7 +50,7 @@ fi
 cache=$1 stem=$2 fg=$3 mode=${4:-display} scale=${5:-1} weight=${6:-normal}
 [[ $fg =~ ^[0-9a-fA-F]{6}$ ]] || { echo "not a colour: $fg" >&2; exit 2; }
 [[ $scale =~ ^[0-9]+([.][0-9]+)?$ ]] || scale=1
-res=${TERM_LATEX_RESOLUTION:-1}
+res=${TRMNL_LATEX_RESOLUTION:-1}
 [[ $res =~ ^[0-9]+([.][0-9]+)?$ ]] || res=1
 png=$cache/$stem.png cells=$cache/$stem.cells
 

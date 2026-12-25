@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Shows the replies of a terminal agent with their LaTeX math typeset. Click a formula to copy its source.
+
+usage: trmnl-latex codex|gemini [--split]
+       trmnl-latex FILE.md
+
+--split opens the viewer beside the current kitty window (needs kitty's remote control).
+Keys: j/k or arrows scroll, space/b page, g/G first and last line, n/p next and previous reply,
++/- size of the math, q quit.
+"""
+import base64, concurrent.futures, glob, hashlib, json, os, re, select, shutil, signal
+import subprocess, sys, termios, time, tty, unicodedata
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "trmnl-latex")
+GEMINI_LOG = os.path.join(CACHE, "gemini.jsonl")
+CACHE_BYTES = 100 * 1024 * 1024
+KEEP = 20  # replies kept on screen
+
+# kitty's row marks for Unicode placeholders, for pictures of up to 30 rows.
+MARKS = [chr(int(c, 16)) for c in (
+    "0305 030D 030E 0310 0312 033D 033E 033F 0346 034A 034B 034C 0350 0351 0352 "
+    "0357 035B 0363 0364 0365 0366 0367 0368 0369 036A 036B 036C 036D 036E 036F").split()]
+PLACEHOLDER = chr(0x10EEEE)
+
+
+# --- where the replies come from ---------------------------------------------------------------
+
+def codex_file():
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    files = glob.glob(os.path.join(home, "sessions", "**", "*.jsonl"), recursive=True)
+    return max(files, key=mtime, default=None)
+
+
+def mtime(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def codex_replies(path):
+    out = []
+    for row in rows_of(path):
+        item = row.get("payload") if row.get("type") == "response_item" else None
+        if not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != "assistant":
+            continue
+        text = "".join(c.get("text", "") for c in item.get("content", []) if c.get("type") == "output_text")
+        # Progress notes between tool calls are left out, unless they hold math.
+        if text.strip() and (item.get("phase") != "commentary" or DISPLAY.search(text) or INLINE_MATH.search(text)):
+            out.append(text)
+    return out
+
+
+def rows_of(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # the last line may be half written
+            if isinstance(row, dict):
+                yield row
+
+
+SOURCES = {
+    "codex": (codex_file, codex_replies),
+    "gemini": (lambda: GEMINI_LOG if os.path.exists(GEMINI_LOG) else None,
+               lambda path: [r["text"] for r in rows_of(path) if isinstance(r.get("text"), str) and r["text"].strip()]),
+}
+
+
+# --- markdown to pieces ------------------------------------------------------------------------
+
+ENVS = "equation|align|gather|multline|alignat|flalign|eqnarray"
+FENCE = r"(?:^|\n)[ \t]*(?P<fence>```|~~~)[\s\S]*?(?:\n[ \t]*(?P=fence)|$)"
+DISPLAY = re.compile(
+    FENCE + r"|`[^`\n]*`|\$\$(?P<a>[\s\S]+?)\$\$|\\\[(?P<b>[\s\S]+?)\\\]"
+    r"|(?P<c>\\begin\{(?P<env>" + ENVS + r")(?P<star>\*?)\}[\s\S]+?\\end\{(?P=env)(?P=star)\})")
+INLINE_MATH = re.compile(r"\\\((.+?)\\\)|(?<![\\$\w])\$(?!\s)([^$\n]+?)(?<![\s\\])\$(?![\d$])")
+SPAN = re.compile(r"`([^`\n]+)`|" + INLINE_MATH.pattern + r"|\*\*(?!\s)(.+?)(?<!\s)\*\*|(?<![\w*\\])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f" + PLACEHOLDER + "]")
+
+
+def segments(text):
+    """Splits a reply into ('text', …), ('code', …) and ('math', tex, source), top to bottom."""
+    out, start = [], 0
+    for m in DISPLAY.finditer(text):
+        inner = m["a"] or m["b"] or m["c"]
+        if not (inner and inner.strip()) and not m["fence"]:
+            continue
+        out.append(("text", text[start:m.start()]))
+        if m["fence"]:
+            out.append(("code", m[0].strip("\n")))
+        else:
+            tex = re.sub(r"\n\s*\n", "\n", inner.strip())
+            out.append(("math", tex if re.match(r"\\begin\{(?:" + ENVS + r")\*?\}", tex) else r"\[ " + tex + r" \]", m[0]))
+        start = m.end()
+    out.append(("text", text[start:]))
+    return out
+
+
+def tokens(text, style=""):
+    """A line's words and formulas: ('word', text, style, space after) or ('math', tex, source, space after)."""
+    out = []
+
+    def plain(piece, s):
+        if out and piece[:1].isspace():
+            out[-1][3] = True
+        for word, gap in re.findall(r"(\S+)(\s*)", piece):
+            out.append(["word", re.sub(r"\\([\\`*_{}\[\]()#+\-.!|<>~$])", r"\1", word), s, bool(gap)])
+
+    start = 0
+    for m in SPAN.finditer(text):
+        plain(text[start:m.start()], style)
+        start = m.end()
+        code, paren, dollar, bold, italic = m.groups()
+        if code:
+            plain(code, style + "\x1b[36m")
+        elif paren or dollar:
+            out.append(["math", r"\(" + (paren or dollar) + r"\)", m[0], False])
+        elif bold:
+            out += tokens(bold, style + "\x1b[1m")
+        else:
+            out += tokens(italic, style + "\x1b[3m")
+    plain(text[start:], style)
+    return out
+
+
+# --- pictures ----------------------------------------------------------------------------------
+
+def known_commands():
+    """The command and environment lists that the Claude Code mod checks formulas against."""
+    with open(os.path.join(ROOT, "hooks", "commands.ts"), encoding="utf-8") as f:
+        lists = re.findall(r"= words\((.*?)\n\)", f.read(), re.S)
+    return [set("".join(re.findall(r"'([^']*)'", one)).split()) for one in lists[:2]]
+
+
+COMMANDS, ENVIRONMENTS = known_commands()
+
+
+def is_safe(tex):
+    """LaTeX can read any file the user can, so only known math commands reach it."""
+    if "^^" in tex:
+        return False
+    for m in re.finditer(r"\\(?:([A-Za-z]+)|[\s\S])?", tex):
+        if m[1] is None:
+            continue
+        if m[1] not in COMMANDS:
+            return False
+        if m[1] in ("begin", "end"):
+            env = re.match(r"\s*\{([A-Za-z]+\*?)\}", tex[m.end():])
+            if not env or env[1] not in ENVIRONMENTS:
+                return False
+    return True
+
+
+class Pictures:
+    def __init__(self, colour):
+        self.colour, self.scale = colour, 1.2
+        self.made, self.ids = {}, {}
+
+    def render(self, tex, mode):
+        if not is_safe(tex):
+            return None
+        stem = "v" + hashlib.sha256(f"{self.colour}\n{mode}\n{self.scale}\n{tex}".encode()).hexdigest()[:20]
+        ran = subprocess.run(["bash", os.path.join(ROOT, "bin", "render.sh"), CACHE, stem, self.colour, mode, str(self.scale), "bold"],
+                             input=tex, capture_output=True, text=True)
+        size = ran.stdout.split()
+        if ran.returncode or len(size) != 2:
+            return None
+        return os.path.join(CACHE, stem + ".png"), int(size[0]), int(size[1])
+
+    def prepare(self, wanted):
+        todo = [w for w in dict.fromkeys(wanted) if (*w, self.scale) not in self.made]
+        with concurrent.futures.ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+            for w, made in zip(todo, pool.map(lambda w: self.render(*w), todo)):
+                self.made[(*w, self.scale)] = made
+
+    def cells(self, tex, mode, room):
+        """The picture as rows of placeholder text, or None when it could not be made."""
+        made = self.made.get((tex, mode, self.scale))
+        if made is None:
+            return None
+        path, columns, rows = made
+        if columns > room:
+            rows, columns = max(1, round(rows * room / columns)), room
+        if rows > len(MARKS):
+            return None
+        key = (path, columns, rows)
+        if key not in self.ids:
+            self.ids[key] = n = len(self.ids) + 1
+            sys.stdout.write(f"\x1b_Ga=T,U=1,q=2,f=100,t=f,i={n},c={columns},r={rows};{base64.b64encode(path.encode()).decode()}\x1b\\")
+        n = self.ids[key]
+        colour = f"\x1b[38;2;{n >> 16 & 255};{n >> 8 & 255};{n & 255}m"
+        return columns, [colour + PLACEHOLDER + MARKS[r] + MARKS[0] + PLACEHOLDER * (columns - 1) + "\x1b[39m" for r in range(rows)]
+
+
+# --- layout ------------------------------------------------------------------------------------
+
+def width(text):
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+class Page:
+    """Lines of the screen, and where each formula lies on them."""
+
+    def __init__(self, columns):
+        self.columns, self.lines, self.spots, self.starts = columns, [], {}, []
+
+    def spot(self, line, left, right, source):
+        self.spots.setdefault(line, []).append((left, right, source))
+
+    def raw(self, text, style=""):
+        line, used = "", 0
+        for c in text.expandtabs(4):
+            if used + width(c) > self.columns:
+                self.lines.append(f"{style}{line}\x1b[0m")
+                line, used = "", 0
+            line, used = line + c, used + width(c)
+        self.lines.append(f"{style}{line}\x1b[0m")
+
+    def flow(self, toks, pictures, indent=0, marker=""):
+        line, used, gap = " " * (indent - width(marker)) + marker, indent, False
+        for kind, body, extra, space in toks:
+            source = None
+            shown, size, style = body, None, extra
+            if kind == "math":
+                cells = pictures.cells(body, "inline", self.columns - indent)
+                source = extra
+                if cells:
+                    size, (shown, *_) = cells
+                    style = ""
+                else:
+                    shown, style = extra, "\x1b[2m"
+            size = size or width(shown)
+            if used > indent and used + gap + size > self.columns:
+                self.lines.append(line + "\x1b[0m")
+                line, used, gap = " " * indent, indent, False
+            if gap:
+                line, used = line + " ", used + 1
+            if source:
+                self.spot(len(self.lines), used, used + size, source)
+            line, used, gap = f"{line}{style}{shown}\x1b[0m", used + size, space
+        self.lines.append(line + "\x1b[0m")
+
+    def reply(self, text, pictures):
+        self.starts.append(len(self.lines))
+        for part in segments(text):
+            if part[0] == "code":
+                for line in part[1].split("\n"):
+                    self.raw(line, "\x1b[36m")
+            elif part[0] == "math":
+                cells = pictures.cells(part[1], "display", self.columns - 2)
+                top = len(self.lines)
+                if cells:
+                    self.lines += ["  " + row for row in cells[1]]
+                else:
+                    for line in part[2].split("\n"):
+                        self.raw(line, "\x1b[2m")
+                for n in range(top, len(self.lines)):
+                    self.spot(n, 0, 2 + cells[0] if cells else self.columns, part[2])
+            else:
+                self.text(part[1], pictures)
+            if self.lines and self.lines[-1] != "":
+                self.lines.append("")
+
+    def text(self, text, pictures):
+        for chunk in re.split(r"\n\s*\n", text.strip("\n")):
+            if not chunk.strip():
+                continue
+            items = []
+            for line in chunk.split("\n"):
+                item = re.match(r"(\s*)([-*+]|\d+[.)])\s+(.*)", line)
+                head = re.match(r"\s*#{1,6}\s+(.*)", line)
+                if head:
+                    items.append((0, "", head[1], "\x1b[1m"))
+                elif item:
+                    mark = ("• " if item[2] in "-*+" else item[2] + " ")
+                    items.append((min(len(item[1]), 12) + len(mark), mark, item[3], ""))
+                elif re.match(r"\s*[|>]", line) or not items or items[-1][3]:
+                    items.append((0, "", line.strip(), ""))
+                elif re.match(r"\s*[|>]", items[-1][2]):
+                    items.append((0, "", line.strip(), ""))
+                else:
+                    indent, mark, before, style = items[-1]
+                    items[-1] = (indent, mark, before + " " + line.strip(), style)
+            for indent, mark, body, style in items:
+                self.flow(tokens(body, style), pictures, indent, mark)
+            self.lines.append("")
+
+
+def wanted(replies):
+    for text in replies:
+        for part in segments(text):
+            if part[0] == "math":
+                yield part[1], "display"
+            elif part[0] == "text":
+                for m in SPAN.finditer(part[1]):
+                    for t in tokens(m[0]):
+                        if t[0] == "math":
+                            yield t[1], "inline"
+
+
+# --- the screen --------------------------------------------------------------------------------
+
+def foreground():
+    """The terminal's text colour as six hex digits, asked with OSC 10."""
+    sys.stdout.write("\x1b]10;?\x1b\\")
+    sys.stdout.flush()
+    got = b""
+    while select.select([0], [], [], 0.3)[0]:
+        got += os.read(0, 256)
+        m = re.search(rb"rgb:([0-9a-fA-F]{2})[0-9a-fA-F]*/([0-9a-fA-F]{2})[0-9a-fA-F]*/([0-9a-fA-F]{2})", got)
+        if m:
+            return b"".join(m.groups()).decode().lower()
+    return "ffffff"
+
+
+def prune():
+    files = sorted(glob.glob(os.path.join(CACHE, "v*.png")), key=mtime, reverse=True)
+    total = 0
+    for path in files:
+        total += os.path.getsize(path)
+        if total > CACHE_BYTES:
+            for one in (path, path[:-4] + ".cells"):
+                if os.path.exists(one):
+                    os.remove(one)
+
+
+class Viewer:
+    def __init__(self, name):
+        self.name = name
+        self.find, self.read = SOURCES.get(name) or (lambda: name, lambda p: [open(p, encoding="utf-8", errors="replace").read()])
+        self.path = self.stamp = None
+        self.replies, self.page, self.top, self.note = [], Page(80), 0, ""
+
+    def poll(self):
+        path = self.find()
+        stamp = (path, mtime(path) if path else 0)
+        if stamp == self.stamp:
+            return False
+        self.stamp = stamp
+        replies = [CONTROL.sub("", t.replace("\r\n", "\n")) for t in (self.read(path) if path else [])][-KEEP:]
+        if replies == self.replies:
+            return False
+        self.replies = replies
+        return True
+
+    def layout(self, to_last):
+        size = shutil.get_terminal_size()
+        self.rows = max(1, size.lines - 1)
+        self.draw_status("typesetting…")
+        self.pictures.prepare(wanted(self.replies))
+        self.page = Page(max(20, size.columns - 1))
+        for n, text in enumerate(self.replies):
+            if n:
+                self.page.lines += ["\x1b[2m" + "─" * self.page.columns + "\x1b[0m", ""]
+            self.page.reply(text, self.pictures)
+        if to_last and self.page.starts:
+            self.top = self.page.starts[-1]
+        self.draw()
+
+    def draw_status(self, text):
+        sys.stdout.write(f"\x1b[{shutil.get_terminal_size().lines};1H\x1b[0;2m\x1b[K{text}"[:400] + "\x1b[0m")
+        sys.stdout.flush()
+
+    def draw(self):
+        # Room to put the last reply's first line at the top of the screen.
+        limit = max(len(self.page.lines) - self.rows, self.page.starts[-1] if self.page.starts else 0, 0)
+        self.top = max(0, min(self.top, limit))
+        out = ["\x1b[?2026h"]
+        for y in range(self.rows):
+            n = self.top + y
+            out.append(f"\x1b[{y + 1};1H\x1b[0m\x1b[K" + (self.page.lines[n] if n < len(self.page.lines) else ""))
+        sys.stdout.write("".join(out) + "\x1b[?2026l")
+        empty = "" if self.replies else f"waiting for a reply from {self.name}  "
+        self.draw_status(self.note or f"{empty}click: copy  +/-: size {self.pictures.scale:g}  n/p: reply  q: quit")
+
+    def copy(self, x, y):
+        for left, right, source in self.page.spots.get(self.top + y, []):
+            if left <= x < right:
+                sys.stdout.write(f"\x1b]52;c;{base64.b64encode(source.encode()).decode()}\x1b\\")
+                self.note = "copied: " + " ".join(source.split())[: max(10, self.page.columns - 10)]
+                return
+
+    def key(self, data):
+        self.note = ""
+        for press, x, y, end in re.findall(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])", data):
+            if press in (b"64", b"65"):
+                self.top += 3 if press == b"65" else -3
+            elif press == b"0" and end == b"M" and int(y) <= self.rows:
+                self.copy(int(x) - 1, int(y) - 1)
+        rest = re.sub(rb"\x1b\[<\d+;\d+;\d+[Mm]", b"", data)
+        for k in re.findall(rb"\x1b[\[O][0-9;]*[A-Za-z~]|[\s\S]", rest):
+            if k in (b"q", b"\x03"):
+                return False
+            starts = self.page.starts
+            moves = {b"j": 1, b"\x1b[B": 1, b"k": -1, b"\x1b[A": -1, b" ": self.rows - 1, b"\x1b[6~": self.rows - 1,
+                     b"b": 1 - self.rows, b"\x1b[5~": 1 - self.rows, b"g": -10**9, b"G": 10**9}
+            if k in moves:
+                self.top += moves[k]
+            elif k == b"n":
+                self.top = next((s for s in starts if s > self.top), self.top)
+            elif k == b"p":
+                self.top = next((s for s in reversed(starts) if s < self.top), 0)
+            elif k in (b"+", b"=", b"-"):
+                self.pictures.scale = round(min(2, max(0.5, self.pictures.scale + (-0.1 if k == b"-" else 0.1))), 1)
+                self.layout(False)
+        return True
+
+    def run(self):
+        saved = termios.tcgetattr(0)
+        resized = [False]
+        signal.signal(signal.SIGWINCH, lambda *_: resized.__setitem__(0, True))
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        try:
+            tty.setraw(0)
+            self.pictures = Pictures(foreground())
+            sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J")
+            self.poll()
+            self.layout(True)
+            while True:
+                if select.select([0], [], [], 0.5)[0]:
+                    if not self.key(os.read(0, 4096)):
+                        return
+                    self.draw()
+                elif self.poll():
+                    self.layout(True)
+                if resized[0]:
+                    resized[0] = False
+                    sys.stdout.write("\x1b[2J")
+                    self.layout(False)
+        finally:
+            sys.stdout.write("\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l")
+            sys.stdout.flush()
+            termios.tcsetattr(0, termios.TCSADRAIN, saved)
+
+
+def main():
+    args = [a for a in sys.argv[1:] if a != "--split"]
+    if len(args) != 1 or args[0] in ("-h", "--help"):
+        sys.exit(__doc__)
+    if args[0] not in SOURCES and not os.path.isfile(args[0]):
+        sys.exit(f"trmnl-latex: no such agent or file: {args[0]}")
+    missing = subprocess.run(["bash", os.path.join(ROOT, "bin", "render.sh"), "--check"], capture_output=True, text=True).stdout.strip()
+    if missing:
+        sys.exit(f"trmnl-latex: not installed: {missing}")
+    if "--split" in sys.argv:
+        ran = subprocess.run(["kitten", "@", "launch", "--location=vsplit", "--keep-focus", "--cwd=current", "--copy-env",
+                              sys.executable, os.path.realpath(__file__), args[0]], capture_output=True, text=True)
+        sys.exit(ran.stderr.strip() or None if ran.returncode else None)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        sys.exit("trmnl-latex: run it in a terminal")
+    os.makedirs(CACHE, exist_ok=True)
+    prune()
+    Viewer(args[0]).run()
+
+
+if __name__ == "__main__":
+    main()

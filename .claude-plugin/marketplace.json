@@ -1,12 +1,12 @@
 {
-  "name": "term-latex",
+  "name": "trmnl-latex",
   "owner": {
     "name": "q4an",
     "url": "https://github.com/q4an"
   },
   "plugins": [
     {
-      "name": "term-latex",
+      "name": "trmnl-latex",
       "source": "./",
       "description": "LaTeX math in Claude's replies, typeset in the terminal: click a formula to copy its source, and set its size with /math-size",
       "category": "productivity",
