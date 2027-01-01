@@ -11,6 +11,7 @@ import { fit, hexColour, segments, stemOf } from '../hooks/math'
 import { piecesOf } from '../hooks/pieces'
 import { readSettings } from '../hooks/settings'
 import { decide, drawsImages } from '../hooks/terminal'
+import { redrawn } from '../hooks/tree'
 import { asText, inline, unicode } from '../hooks/unicode'
 
 test('display math is split from the text around it', () => {
@@ -856,4 +857,16 @@ test('with live=false, or no terminal, no text is held back', { options: { live:
   })
   for await (const _ of $.turn.step(STEP));
   expect(placed).toEqual([])
+})
+
+test('an element of a drawn tree is replaced, and the others stay the ones they were', async () => {
+  const field = { type: 'Input', props: { key: 'question' }, press: { handle: 4 } }
+  const tree = {
+    type: 'Box',
+    children: [{ type: 'Box', children: [{ type: 'Markdown', props: { text: '$x$' } }, 'word'] }, field],
+    part: { plugin: 'cc-plugin-btw' },
+  }
+  const drawn = await redrawn(tree, async node => (node.type === 'Markdown' ? { type: 'Image', of: node.props?.text } : undefined))
+  expect(drawn).toEqual({ ...tree, children: [{ type: 'Box', children: [{ type: 'Image', of: '$x$' }, 'word'] }, field] } as never)
+  expect(drawn.children[1]).toBe(field)
 })

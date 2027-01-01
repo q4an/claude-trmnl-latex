@@ -7,6 +7,8 @@ description: Set up, adjust or troubleshoot typeset LaTeX math in the Claude Cod
 
 The plugin's mod draws the LaTeX math of a reply as pictures. This skill is for setting it up and for finding out why it does not draw. It is not needed to write math.
 
+Math in `/btw` answers is typeset by the same plugin.
+
 ## Size
 
 Only the user can run these commands, so give them the one that fits:

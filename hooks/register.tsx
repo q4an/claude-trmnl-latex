@@ -14,8 +14,9 @@ import { readSettings } from './settings'
 import type { Settings } from './settings'
 import { decide } from './terminal'
 import type { Drawing, Terminal } from './terminal'
+import { redrawn } from './tree'
 import { asText, inline, inlineMath } from './unicode'
-import type { Live, Sizes } from '../types'
+import type { Aside, Live, Sizes } from '../types'
 
 type Mode = 'display' | 'inline'
 /** `png` holds the picture's bytes, base64, when the terminal cannot read this machine's files. */
@@ -34,6 +35,10 @@ const LIVE_MS = 100
 // How often a selection is looked at, and how many looks one selection gets.
 const SELECTION_MS = 400
 const SELECTION_LOOKS = 25
+// The part of Claude Code that answers /btw.
+const BTW = 'cc-plugin-btw'
+// What the /btw pane keeps beside an answer: its padding, the bullet and the scroll mark.
+const BTW_MARGIN = 7
 
 function section(inlineMath: Settings['inline']) {
   const inlineText =
@@ -52,6 +57,7 @@ function section(inlineMath: Settings['inline']) {
 
 const sizes = atom({ plugin: 'trmnl-latex', key: 'sizes' } as const, {})
 const live = atom({ plugin: 'trmnl-latex', key: 'live' } as const, { id: '', text: '', isFirst: false })
+const aside = atom({ plugin: 'trmnl-latex', key: 'aside' } as const, { question: '', text: '' } as Aside)
 
 let settings: Settings = readSettings({})
 let session: Promise<Drawing> | undefined
@@ -361,6 +367,9 @@ async function resize($: EngineInterface, args: string): Promise<string> {
   return `Math size: ${said(now)}.`
 }
 
+/** What Claude Code's own /btw asks for beside ModelForkRequest: the questions and answers before this one. */
+type AsideRequest = { history?: readonly { question: string; answer: string }[] }
+
 export const register: Register = (on, options) => {
   settings = readSettings(options)
 
@@ -485,6 +494,84 @@ export const register: Register = (on, options) => {
         </Box>
       </Box>
     )
+  })
+
+  // Claude Code asks a /btw question in one piece. Here the same request is streamed, so the pane can show the
+  // answer as it is written. A stream runs no tool, so a question that needs one goes on to Claude Code unchanged.
+  on('model.fork', async ($, e, next) => {
+    if (next.origin.plugin !== BTW || !settings.live) return next(e)
+    const how = await drawing($)
+    if (how.kind !== 'images') return next(e)
+    const question = e.prompt.split('The question:\n').pop() ?? ''
+    const said = (role: 'user' | 'assistant', text: string) => ({ role, content: [{ type: 'text' as const, text }] })
+    const history = ((e as AsideRequest).history ?? []).flatMap(one => [said('user', one.question), said('assistant', one.answer)])
+    let text = ''
+    let shownAt = 0
+    await update($, aside, () => ({ question, text }))
+    try {
+      const reply = $.model.stream({ from: {}, prompt: [...history, said('user', e.prompt)], effort: e.effort }, { signal: next.signal })
+      for await (const piece of reply) {
+        text += piece.text
+        if (Date.now() - shownAt < LIVE_MS) continue
+        // The pictures are made here, since a draw is cut short when the next one starts.
+        const ready = settled(text)
+        const foreground = await currentColour($, next.signal)
+        if (foreground !== undefined && runsOf(ready) <= MAX_FORMULAS) {
+          await typeset($, piecesOf(ready, settings.inline), foreground, how.source === 'bytes')
+        }
+        await update($, aside, () => ({ question, text: ready }))
+        shownAt = Date.now()
+      }
+      const result = await reply.result
+      if (result.isAnswered && !result.content?.some(block => block.type === 'tool_use')) {
+        const { content, model, ...answer } = result
+        return { value: { ...answer, toolUses: [] } }
+      }
+    } catch {
+      // The engine refuses a stream it cannot make, and then answers the question its own way.
+    }
+    await update($, aside, () => ({ question, text: '' }))
+    return next(e)
+  })
+
+  // Claude Code's own /btw pane, with the math of its answers typeset and everything else left as it is.
+  on('ui.render', { plugin: 'cc-plugin-btw', component: 'Pane' }, async ($, e, next) => {
+    const tree = await next(e)
+    if (e.surface !== 'terminal') return tree
+    const how = await drawing($)
+    const foreground = how.kind === 'images' ? await currentColour($, next.signal) : undefined
+    const ui = $.ui.resolve(e)
+    const { Box, Markdown, Text } = ui
+    const columns = Number((e.props as { bodyColumns?: unknown }).bodyColumns ?? e.viewport?.columns ?? 80)
+    const room = Math.max(8, columns - BTW_MARGIN)
+    const answer = async (text: string) => {
+      const pieces = piecesOf(text, settings.inline)
+      if (pieces.every(piece => piece.kind === 'markdown')) return <Markdown text={inline(text)} />
+      if (how.kind !== 'images' || foreground === undefined || runsOf(text) > MAX_FORMULAS) return <Markdown text={asText(text)} />
+      const { draw } = await drawer($, ui, pieces, { room, foreground, bytes: how.source === 'bytes', clickable: false })
+      return (
+        <Box flexDirection="column" rowGap={1}>
+          {pieces.map(draw)}
+        </Box>
+      )
+    }
+    const now = await read($, aside)
+    // More than one /btw chat can be open, so the text goes only to the pane that shows its question.
+    const isHere = now.text !== '' && JSON.stringify(tree).includes(JSON.stringify(now.question))
+    return redrawn(tree, async node => {
+      if (node.type === 'Markdown' && typeof node.props?.text === 'string') return answer(node.props.text)
+      if (node.type !== 'Progress' || !isHere) return undefined
+      return (
+        <Box flexDirection="row">
+          <Box width={INDENT} flexShrink={0}>
+            <Text>●</Text>
+          </Box>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+            {await answer(now.text)}
+          </Box>
+        </Box>
+      )
+    })
   })
 
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {

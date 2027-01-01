@@ -5,6 +5,7 @@ Typeset LaTeX math in the replies of Claude Code, inside the terminal. Click a f
 ![A reply in the terminal: its formulas appear typeset while Claude writes, a click copies one, and a mouse selection is copied with its LaTeX](docs/demo.gif)
 
 - **Typeset while Claude writes.** A formula appears when it is complete, and its source never shows.
+- **In `/btw` too.** Answers in Claude Code's own `/btw` pane are typeset while they are being written.
 - **Click to copy.** A click on a formula puts its source (`$...$` or `$$...$$`) on the clipboard.
 - **Select to copy.** A mouse selection is copied with its formulas as LaTeX, ready for your notes.
 - **Sizes.** `/math-size` sets the size of inline and display math.
@@ -46,6 +47,7 @@ Then restart Claude Code.
 | --- | --- |
 | Copy a formula | Click it. This needs the fullscreen layout: `/tui fullscreen` |
 | Copy text with its formulas | Select it with the mouse, in the fullscreen layout too. A message says when the LaTeX is on the clipboard |
+| Ask a side question with typeset math | `/btw question`, as always. The pane keeps its own keys, follow-up questions and file reading |
 | Make inline math larger | `/math-size 1.4` |
 | Make display math larger | `/math-size display 1.5` |
 | See the sizes | `/math-size` |
@@ -76,6 +78,9 @@ Change them in `/config`.
 - A selection gets its LaTeX when it lies in one reply and holds at least one word. When the same words stand in the reply twice, beside different formulas, the copy stays as Claude Code made it. To copy one formula alone, click it.
 - At the edge of a selection the plugin cannot always tell whether a formula was selected. Then it includes the formula.
 - Inline math in a table, a heading or a quote is Unicode text and cannot be clicked.
+- Formulas in the `/btw` pane cannot be clicked to copy.
+- A `/btw` answer that needs to read files appears only when it is complete, and asking it costs one extra model request.
+- Math in `/btw` relies on the pane of Claude Code 2.1.357. In a version that changes that pane, the math may show as source.
 
 ## Privacy and safety
 
