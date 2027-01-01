@@ -869,6 +869,29 @@ test('text that comes before a slow formula is shown while the formula is drawn'
   for (let one = await stream.next(); !one.done; one = await stream.next());
 })
 
+test('formulas are drawn a few at a time, in the order of the reply', async ($, on) => {
+  let finish = () => {}
+  const { renders } = machine(on, { slow: new Promise<void>(resolve => (finish = resolve)) })
+  on('session.surfaces', () => ({ value: ['terminal'] as const }))
+  on('ui.place', () => ({ value: { isPlaced: true, requestId: 'row' } }))
+  on('ui.render', { component: 'Placed' }, () => ({ type: 'Text', props: {}, children: ['empty row'] }))
+  on('turn.step', async function* () {
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) yield said(`$slow_${n}$ and `)
+    return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  await $.ui.mount({ ...MESSAGE, plugin: 'trmnl-latex', component: 'Placed', props: { id: 'live-t1-0-0', plugin: 'trmnl-latex' } })
+  const stream = $.turn.step(STEP)[Symbol.asyncIterator]()
+  const first = stream.next()
+  // Each formula takes some steps of its own before it is drawn.
+  for (let i = 0; i < 10; i++) await settle()
+  const drawn = (count: number) => [1, 2, 3, 4, 5, 6, 7].slice(0, count).map(n => `\\(slow_${n}\\)`)
+  expect(renders().map(run => run.stdin)).toEqual(drawn(4))
+  finish()
+  await first
+  for (let one = await stream.next(); !one.done; one = await stream.next());
+  expect(renders().map(run => run.stdin)).toEqual(drawn(7))
+})
+
 test('a reply that arrives all at once shows before its last formula has a picture', async ($, on) => {
   let finish = () => {}
   machine(on, { slow: new Promise<void>(resolve => (finish = resolve)) })

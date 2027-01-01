@@ -30,6 +30,8 @@ const INDENT = 2
 const COLOUR_MS = 5000
 // A reply that needs more LaTeX runs than this is drawn as Unicode text, so a long derivation starts no flood of them.
 const MAX_FORMULAS = 60
+// How many LaTeX runs go at once. With more, they slow each other down, and the formula that is next to be shown waits for all.
+const MAX_RUNS = 4
 // The least time between two drawings of a reply that is being written.
 const LIVE_MS = 100
 // How many lines ahead of the shown text the pictures of a finished reply are made.
@@ -164,6 +166,22 @@ function drawing($: EngineInterface): Promise<Drawing> {
   return session
 }
 
+let running = 0
+const queue: (() => void)[] = []
+/** Runs a job once fewer than MAX_RUNS others run, in the order they were asked for. */
+async function inTurn<T>(job: () => Promise<T>): Promise<T> {
+  if (running >= MAX_RUNS) await new Promise<void>(resolve => queue.push(resolve))
+  else running++
+  try {
+    return await job()
+  } finally {
+    // The place goes to the next in the queue, or is free again.
+    const next = queue.shift()
+    if (next) next()
+    else running--
+  }
+}
+
 async function render($: EngineInterface, tex: string, foreground: string, mode: Mode, scale: number, bytes: boolean): Promise<Formula> {
   const refused = refusal(tex)
   if (refused !== undefined) return { status: 'failed', reason: refused }
@@ -171,9 +189,8 @@ async function render($: EngineInterface, tex: string, foreground: string, mode:
   // The stem names everything that changes the pixels. A default leaves no mark, so its pictures keep their names.
   const variant = `${foreground}${scale === 1 ? '' : `@${scale}`}${settings.weight === 'bold' ? '+bold' : ''}`
   const stem = stemOf(variant, tex)
-  const ran = await $.process.run(
-    ['bash', `${$.plugin.root}/bin/render.sh`, dir, stem, foreground, mode, String(scale), settings.weight],
-    { stdin: tex },
+  const ran = await inTurn(() =>
+    $.process.run(['bash', `${$.plugin.root}/bin/render.sh`, dir, stem, foreground, mode, String(scale), settings.weight], { stdin: tex }),
   )
   const [columns, rows] = ran.stdout.trim().split(' ').map(Number)
   if (ran.exitCode !== 0 || !columns || !rows) {
@@ -239,8 +256,10 @@ function teller($: EngineInterface, { signal, bytes, show }: { signal: AbortSign
   let drawnAt = 0
   let isBusy = false
   let isDone = false
+  // Read once, so that the formulas reach the queue in the order of the text.
+  const colourRead = currentColour($, signal)
   const prepare = async (part: string, whole: string) => {
-    const foreground = await currentColour($, signal)
+    const foreground = await colourRead
     if (foreground === undefined || runsOf(whole) > MAX_FORMULAS) return
     await typeset($, piecesOf(part, settings.inline), foreground, bytes)
   }
