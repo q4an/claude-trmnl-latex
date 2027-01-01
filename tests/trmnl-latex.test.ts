@@ -753,6 +753,16 @@ test('a reply that is being written shows up to its unfinished formula', () => {
     ['Run `echo $x` now', 'Run `echo $x` now'],
   ]
   for (const [text, shown] of cases) expect(settled(text)).toBe(shown)
+  // Bold text, and a number that may be a price or a formula.
+  for (const [text, shown] of [
+    ['A **', 'A '],
+    ['A **Step', 'A '],
+    ['A **Step 1.** Then', 'A **Step 1.** Then'],
+    ['**With $x$.** So $y', '**With $x$.** So '],
+    ['so it is $1', 'so it is '],
+    ['it costs $12 now', 'it costs $12 now'],
+    ['2 ** 3 is 8', '2 ** 3 is 8'],
+  ] as const) expect(settled(text)).toBe(shown)
 })
 
 test('a selection becomes the text of the reply, with its formulas as LaTeX', () => {
@@ -830,6 +840,33 @@ test('while Claude writes, the text shows typeset and reaches the engine unchang
   expect(got.slice(0, 2)).toEqual(chunks)
   await settle()
   expect(JSON.stringify(await row.drawn())).toContain('empty row')
+})
+
+test('text that comes before a slow formula is shown while the formula is drawn', async ($, on) => {
+  let finish = () => {}
+  let open = () => {}
+  const gate = new Promise<void>(resolve => (open = resolve))
+  machine(on, { slow: new Promise<void>(resolve => (finish = resolve)) })
+  on('session.surfaces', () => ({ value: ['terminal'] as const }))
+  on('ui.place', () => ({ value: { isPlaced: true, requestId: 'row' } }))
+  on('ui.render', { component: 'Placed' }, () => ({ type: 'Text', props: {}, children: ['empty row'] }))
+  on('turn.step', async function* () {
+    yield said('Here $x^2$ stands.\nThen $slow$ comes.')
+    yield said(' More')
+    await gate
+    return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  const row = await $.ui.mount({ ...MESSAGE, plugin: 'trmnl-latex', component: 'Placed', props: { id: 'live-t1-0-0', plugin: 'trmnl-latex' } })
+  const stream = $.turn.step(STEP)[Symbol.asyncIterator]()
+  const first = stream.next()
+  await settle()
+  expect(JSON.stringify(await row.drawn())).not.toContain('slow')
+  finish()
+  await settle()
+  expect(JSON.stringify(await row.drawn())).toContain('$slow$')
+  open()
+  await first
+  for (let one = await stream.next(); !one.done; one = await stream.next());
 })
 
 test('a reply that arrives all at once shows before its last formula has a picture', async ($, on) => {

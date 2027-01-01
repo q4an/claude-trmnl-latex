@@ -2,7 +2,7 @@
 
 Typeset LaTeX math in the replies of Claude Code, inside the terminal. Click a formula to copy its LaTeX source.
 
-![A reply in the terminal: its formulas appear typeset while Claude writes, a click copies one, and a mouse selection is copied with its LaTeX](docs/demo.gif)
+![A reply in the terminal: its formulas appear typeset step by step while Claude writes, and a click copies one as LaTeX](docs/demo.gif)
 
 - **Typeset while Claude writes.** A formula appears when it is complete, and its source never shows.
 - **In `/btw` too.** Answers in Claude Code's own `/btw` pane are typeset while they are being written.

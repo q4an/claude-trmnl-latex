@@ -212,12 +212,12 @@ async function formula($: EngineInterface, tex: string, foreground: string, mode
 async function reveal(
   $: EngineInterface,
   text: string,
-  { signal, bytes, show }: { signal: AbortSignal; bytes: boolean; show: (text: string) => Promise<unknown> },
+  { signal, bytes, shown, show }: { signal: AbortSignal; bytes: boolean; shown: number; show: (text: string) => Promise<unknown> },
 ): Promise<void> {
   const foreground = await currentColour($, signal)
   if (foreground === undefined || runsOf(text) > MAX_FORMULAS) return
   const make = (part: string) => typeset($, piecesOf(part, settings.inline), foreground, bytes)
-  const parts = [...new Set([...text.matchAll(/\n/g)].map(end => settled(text.slice(0, end.index)))), text]
+  const parts = [...new Set([...text.matchAll(/\n/g)].map(end => settled(text.slice(0, end.index))).filter(part => part.length > shown)), text]
   for (const [i, part] of parts.entries()) {
     // The pictures are made in reading order, a few lines ahead: all at once, they would also be ready all at once.
     void make(parts[Math.min(i + LINES_AHEAD, parts.length - 1)] ?? text).catch(() => undefined)
@@ -225,6 +225,67 @@ async function reveal(
     if (signal.aborted) return
     // The engine draws the whole text itself.
     if (part !== text) await show(part)
+  }
+}
+
+/**
+ * Shows a text while it is written. The pictures of a formula are started as soon as it is complete, and the text
+ * is shown up to the first formula that still waits for its picture, so one formula never holds back what came before.
+ */
+function teller($: EngineInterface, { signal, bytes, show }: { signal: AbortSignal; bytes: boolean; show: (text: string) => Promise<unknown> }) {
+  const cuts: { end: number; isReady: boolean }[] = []
+  let text = ''
+  let shown = 0
+  let drawnAt = 0
+  let isBusy = false
+  let isDone = false
+  const prepare = async (part: string, whole: string) => {
+    const foreground = await currentColour($, signal)
+    if (foreground === undefined || runsOf(whole) > MAX_FORMULAS) return
+    await typeset($, piecesOf(part, settings.inline), foreground, bytes)
+  }
+  // Asked for by each piece of text and each finished picture. A timer would use up the hook's time on a long reply.
+  const advance = async () => {
+    if (isBusy || isDone || Date.now() - drawnAt < LIVE_MS) return
+    const waiting = cuts.findIndex(cut => !cut.isReady)
+    const end = cuts[waiting < 0 ? cuts.length - 1 : waiting - 1]?.end ?? 0
+    if (end <= shown) return
+    isBusy = true
+    try {
+      await show(text.slice(0, end))
+      shown = end
+      drawnAt = Date.now()
+    } finally {
+      isBusy = false
+    }
+  }
+  return {
+    add(piece: string): void {
+      text += piece
+      const last = cuts[cuts.length - 1]?.end ?? 0
+      const ready = settled(text)
+      if (ready.length > last) {
+        const cut = { end: ready.length, isReady: false }
+        cuts.push(cut)
+        void prepare(ready.slice(last), ready)
+          .catch(() => undefined)
+          .then(() => {
+            cut.isReady = true
+            return advance()
+          })
+          .catch(() => undefined)
+      }
+      void advance().catch(() => undefined)
+    },
+    /** Nothing more is shown. */
+    stop(): void {
+      isDone = true
+    },
+    /** The text is complete: the rest of it is shown as its pictures get ready. */
+    async finish(): Promise<void> {
+      isDone = true
+      await reveal($, text, { signal, bytes, shown, show }).catch(() => undefined)
+    },
   }
 }
 
@@ -441,38 +502,14 @@ export const register: Register = (on, options) => {
     const isDrawn = settings.live && e.agentId === undefined && (await $.session.surfaces()).includes('terminal')
     const how = isDrawn ? await drawing($) : undefined
     if (how?.kind !== 'images') return yield* next(e)
-    type Held = { id: string; index: number; text: string; isFirst: boolean; isDone: boolean; isBusy: boolean; drawnAt: number; shown: number; chunks: Chunk<'turn.step'>[] }
+    type Held = { index: number; told: ReturnType<typeof teller>; chunks: Chunk<'turn.step'>[] }
     let held: Held | undefined
     let count = 0
-    const prepare = async (text: string) => {
-      const foreground = await currentColour($, next.signal)
-      if (foreground === undefined || runsOf(text) > MAX_FORMULAS) return
-      await typeset($, piecesOf(text, settings.inline), foreground, how.source === 'bytes')
-    }
-    // Each piece of text that arrives asks for a drawing. A timer here would use up the hook's time on a long reply.
-    const show = async (block: Held) => {
-      if (block.isBusy || Date.now() - block.drawnAt < LIVE_MS) return
-      block.isBusy = true
-      try {
-        const text = settled(block.text)
-        // The pictures are made here, since a draw is cut short when the next one starts.
-        await prepare(text)
-        if (block.isDone) return
-        await update($, live, () => ({ id: block.id, text, isFirst: block.isFirst }))
-        block.drawnAt = Date.now()
-        block.shown = text.length
-      } finally {
-        block.isBusy = false
-      }
-    }
     const release = async function* () {
       if (held === undefined) return
       const block = held
       held = undefined
-      block.isDone = true
-      const show = (text: string) =>
-        text.length > block.shown ? update($, live, () => ({ id: block.id, text, isFirst: block.isFirst })) : Promise.resolve()
-      await reveal($, block.text, { signal: next.signal, bytes: how.source === 'bytes', show }).catch(() => undefined)
+      await block.told.finish()
       yield* block.chunks
       void update($, live, () => ({ id: '', text: '', isFirst: false })).catch(() => undefined)
     }
@@ -481,8 +518,7 @@ export const register: Register = (on, options) => {
         if (held !== undefined && (chunk.kind === 'engine' || (chunk.kind === 'text' && chunk.index === held.index))) {
           held.chunks.push(chunk)
           if (chunk.kind === 'text') {
-            held.text += chunk.text
-            void show(held).catch(() => undefined)
+            held.told.add(chunk.text)
           }
           continue
         }
@@ -492,8 +528,10 @@ export const register: Register = (on, options) => {
           yield chunk
           continue
         }
-        held = { id, index: chunk.index, text: chunk.text, isFirst: count++ === 0, isDone: false, isBusy: false, drawnAt: 0, shown: 0, chunks: [chunk] }
-        void show(held).catch(() => undefined)
+        const isFirst = count++ === 0
+        const show = (text: string) => update($, live, () => ({ id, text, isFirst }))
+        held = { index: chunk.index, told: teller($, { signal: next.signal, bytes: how.source === 'bytes', show }), chunks: [chunk] }
+        held.told.add(chunk.text)
       }
     } catch (error) {
       // An interrupted reply keeps the text that had arrived.
@@ -538,36 +576,23 @@ export const register: Register = (on, options) => {
     const question = e.prompt.split('The question:\n').pop() ?? ''
     const said = (role: 'user' | 'assistant', text: string) => ({ role, content: [{ type: 'text' as const, text }] })
     const history = ((e as AsideRequest).history ?? []).flatMap(one => [said('user', one.question), said('assistant', one.answer)])
-    let text = ''
-    let shownAt = 0
-    let shown = 0
-    await update($, aside, () => ({ question, text }))
+    const show = (text: string) => update($, aside, () => ({ question, text }))
+    const told = teller($, { signal: next.signal, bytes: how.source === 'bytes', show })
+    await show('')
     try {
       const reply = $.model.stream({ from: {}, prompt: [...history, said('user', e.prompt)], effort: e.effort }, { signal: next.signal })
-      for await (const piece of reply) {
-        text += piece.text
-        if (Date.now() - shownAt < LIVE_MS) continue
-        // The pictures are made here, since a draw is cut short when the next one starts.
-        const ready = settled(text)
-        const foreground = await currentColour($, next.signal)
-        if (foreground !== undefined && runsOf(ready) <= MAX_FORMULAS) {
-          await typeset($, piecesOf(ready, settings.inline), foreground, how.source === 'bytes')
-        }
-        await update($, aside, () => ({ question, text: ready }))
-        shownAt = Date.now()
-        shown = ready.length
-      }
+      for await (const piece of reply) told.add(piece.text)
       const result = await reply.result
       if (result.isAnswered && !result.content?.some(block => block.type === 'tool_use')) {
-        const show = (ready: string) => (ready.length > shown ? update($, aside, () => ({ question, text: ready })) : Promise.resolve())
-        await reveal($, result.text, { signal: next.signal, bytes: how.source === 'bytes', show }).catch(() => undefined)
+        await told.finish()
         const { content, model, ...answer } = result
         return { value: { ...answer, toolUses: [] } }
       }
     } catch {
       // The engine refuses a stream it cannot make, and then answers the question its own way.
     }
-    await update($, aside, () => ({ question, text: '' }))
+    told.stop()
+    await show('')
     return next(e)
   })
 
