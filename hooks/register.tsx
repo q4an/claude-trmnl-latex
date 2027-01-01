@@ -413,7 +413,7 @@ export const register: Register = (on, options) => {
         name: 'math-size',
         description: 'Set the size of the math in replies',
         argumentHint: '1.4 | display 1.5 | reset',
-        aliases: ['formul-boyut'],
+        aliases: ['formula-size'],
         immediate: true,
       })
       const how = await drawing($)

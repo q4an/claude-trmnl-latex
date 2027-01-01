@@ -54,7 +54,7 @@ Then restart Claude Code.
 | See the sizes | `/math-size` |
 | Go back to the sizes in the settings | `/math-size reset` |
 
-A size is from 0.5 to 2. `/formul-boyut` is a Turkish alias of `/math-size`.
+A size is from 0.5 to 2. `/formula-size` is an alias of `/math-size`.
 
 ## Settings
 
