@@ -32,6 +32,8 @@ const COLOUR_MS = 5000
 const MAX_FORMULAS = 60
 // The least time between two drawings of a reply that is being written.
 const LIVE_MS = 100
+// How many lines ahead of the shown text the pictures of a finished reply are made.
+const LINES_AHEAD = 3
 // How often a selection is looked at, and how many looks one selection gets.
 const SELECTION_MS = 400
 const SELECTION_LOOKS = 25
@@ -203,6 +205,29 @@ async function formula($: EngineInterface, tex: string, foreground: string, mode
   return pending
 }
 
+/**
+ * Shows a text that is complete, line by line, as the pictures of each line get ready. A model can send a whole
+ * reply at once, and its formulas then take seconds, so the text that needs none of them does not wait.
+ */
+async function reveal(
+  $: EngineInterface,
+  text: string,
+  { signal, bytes, show }: { signal: AbortSignal; bytes: boolean; show: (text: string) => Promise<unknown> },
+): Promise<void> {
+  const foreground = await currentColour($, signal)
+  if (foreground === undefined || runsOf(text) > MAX_FORMULAS) return
+  const make = (part: string) => typeset($, piecesOf(part, settings.inline), foreground, bytes)
+  const parts = [...new Set([...text.matchAll(/\n/g)].map(end => settled(text.slice(0, end.index)))), text]
+  for (const [i, part] of parts.entries()) {
+    // The pictures are made in reading order, a few lines ahead: all at once, they would also be ready all at once.
+    void make(parts[Math.min(i + LINES_AHEAD, parts.length - 1)] ?? text).catch(() => undefined)
+    await make(part)
+    if (signal.aborted) return
+    // The engine draws the whole text itself.
+    if (part !== text) await show(part)
+  }
+}
+
 type Elements = ReturnType<typeof elements>
 function elements($: EngineInterface, e: Parameters<EngineInterface['ui']['resolve']>[0]) {
   return $.ui.resolve(e)
@@ -222,12 +247,20 @@ async function typeset($: EngineInterface, pieces: readonly Piece[], foreground:
   return made
 }
 
+/** What a press on something that copies does. */
+function copier($: EngineInterface, text: string, done: string) {
+  return async (press: { surface: Parameters<EngineInterface['ui']['copy']>[0]['surface'] }) => {
+    const copied = await $.ui.copy({ text, surface: press.surface })
+    $.ui.toast(copied.isCopied ? done : `Not copied: ${copied.reason}`)
+  }
+}
+
 /** How to draw each piece, once every formula among them has its picture. Only fullscreen reports clicks. */
 async function drawer(
   $: EngineInterface,
   { Box, Button, Image, Markdown, Text }: Elements,
   pieces: readonly Piece[],
-  { room, foreground, bytes, clickable }: { room: number; foreground: string; bytes: boolean; clickable: boolean },
+  { room, foreground, bytes, clickable, name = 'formula' }: { room: number; foreground: string; bytes: boolean; clickable: boolean; name?: string },
 ) {
   // Every formula is rendered before the tree is built, so the drawing below is synchronous.
   const made = await typeset($, pieces, foreground, bytes)
@@ -244,13 +277,10 @@ async function drawer(
     if (!clickable) return shown
     return (
       <Button
-        key={`formula-${drawn++}`}
+        key={`${name}-${drawn++}`}
         label={source}
         plain
-        onPress={async press => {
-          const copied = await $.ui.copy({ text: source, surface: press.surface })
-          $.ui.toast(copied.isCopied ? 'LaTeX copied' : `Not copied: ${copied.reason}`)
-        }}
+        onPress={copier($, source, 'LaTeX copied')}
       >
         <Box>{shown}</Box>
       </Button>
@@ -411,7 +441,7 @@ export const register: Register = (on, options) => {
     const isDrawn = settings.live && e.agentId === undefined && (await $.session.surfaces()).includes('terminal')
     const how = isDrawn ? await drawing($) : undefined
     if (how?.kind !== 'images') return yield* next(e)
-    type Held = { id: string; index: number; text: string; isFirst: boolean; isDone: boolean; isBusy: boolean; drawnAt: number; chunks: Chunk<'turn.step'>[] }
+    type Held = { id: string; index: number; text: string; isFirst: boolean; isDone: boolean; isBusy: boolean; drawnAt: number; shown: number; chunks: Chunk<'turn.step'>[] }
     let held: Held | undefined
     let count = 0
     const prepare = async (text: string) => {
@@ -430,6 +460,7 @@ export const register: Register = (on, options) => {
         if (block.isDone) return
         await update($, live, () => ({ id: block.id, text, isFirst: block.isFirst }))
         block.drawnAt = Date.now()
+        block.shown = text.length
       } finally {
         block.isBusy = false
       }
@@ -439,7 +470,9 @@ export const register: Register = (on, options) => {
       const block = held
       held = undefined
       block.isDone = true
-      await prepare(block.text).catch(() => undefined)
+      const show = (text: string) =>
+        text.length > block.shown ? update($, live, () => ({ id: block.id, text, isFirst: block.isFirst })) : Promise.resolve()
+      await reveal($, block.text, { signal: next.signal, bytes: how.source === 'bytes', show }).catch(() => undefined)
       yield* block.chunks
       void update($, live, () => ({ id: '', text: '', isFirst: false })).catch(() => undefined)
     }
@@ -459,7 +492,7 @@ export const register: Register = (on, options) => {
           yield chunk
           continue
         }
-        held = { id, index: chunk.index, text: chunk.text, isFirst: count++ === 0, isDone: false, isBusy: false, drawnAt: 0, chunks: [chunk] }
+        held = { id, index: chunk.index, text: chunk.text, isFirst: count++ === 0, isDone: false, isBusy: false, drawnAt: 0, shown: 0, chunks: [chunk] }
         void show(held).catch(() => undefined)
       }
     } catch (error) {
@@ -507,6 +540,7 @@ export const register: Register = (on, options) => {
     const history = ((e as AsideRequest).history ?? []).flatMap(one => [said('user', one.question), said('assistant', one.answer)])
     let text = ''
     let shownAt = 0
+    let shown = 0
     await update($, aside, () => ({ question, text }))
     try {
       const reply = $.model.stream({ from: {}, prompt: [...history, said('user', e.prompt)], effort: e.effort }, { signal: next.signal })
@@ -521,9 +555,12 @@ export const register: Register = (on, options) => {
         }
         await update($, aside, () => ({ question, text: ready }))
         shownAt = Date.now()
+        shown = ready.length
       }
       const result = await reply.result
       if (result.isAnswered && !result.content?.some(block => block.type === 'tool_use')) {
+        const show = (ready: string) => (ready.length > shown ? update($, aside, () => ({ question, text: ready })) : Promise.resolve())
+        await reveal($, result.text, { signal: next.signal, bytes: how.source === 'bytes', show }).catch(() => undefined)
         const { content, model, ...answer } = result
         return { value: { ...answer, toolUses: [] } }
       }
@@ -541,14 +578,14 @@ export const register: Register = (on, options) => {
     const how = await drawing($)
     const foreground = how.kind === 'images' ? await currentColour($, next.signal) : undefined
     const ui = $.ui.resolve(e)
-    const { Box, Markdown, Text } = ui
+    const { Box, Button, Markdown, Text } = ui
     const columns = Number((e.props as { bodyColumns?: unknown }).bodyColumns ?? e.viewport?.columns ?? 80)
     const room = Math.max(8, columns - BTW_MARGIN)
-    const answer = async (text: string) => {
+    const answer = async (text: string, name?: string) => {
       const pieces = piecesOf(text, settings.inline)
       if (pieces.every(piece => piece.kind === 'markdown')) return <Markdown text={inline(text)} />
       if (how.kind !== 'images' || foreground === undefined || runsOf(text) > MAX_FORMULAS) return <Markdown text={asText(text)} />
-      const { draw } = await drawer($, ui, pieces, { room, foreground, bytes: how.source === 'bytes', clickable: false })
+      const { draw } = await drawer($, ui, pieces, { room, foreground, bytes: how.source === 'bytes', clickable: name !== undefined && e.viewport?.isFullscreen === true, name })
       return (
         <Box flexDirection="column" rowGap={1}>
           {pieces.map(draw)}
@@ -558,8 +595,20 @@ export const register: Register = (on, options) => {
     const now = await read($, aside)
     // More than one /btw chat can be open, so the text goes only to the pane that shows its question.
     const isHere = now.text !== '' && JSON.stringify(tree).includes(JSON.stringify(now.question))
+    let answers = 0
     return redrawn(tree, async node => {
-      if (node.type === 'Markdown' && typeof node.props?.text === 'string') return answer(node.props.text)
+      if (node.type === 'Markdown' && typeof node.props?.text === 'string') {
+        const { text } = node.props
+        const name = `answer-${answers++}`
+        return (
+          <Box flexDirection="column" rowGap={1}>
+            {await answer(text, name)}
+            <Button key={`copy-${name}`} label="Copy the answer" plain onPress={copier($, text, 'Answer copied')}>
+              <Text dimColor>⧉ copy</Text>
+            </Button>
+          </Box>
+        )
+      }
       if (node.type !== 'Progress' || !isHere) return undefined
       return (
         <Box flexDirection="row">

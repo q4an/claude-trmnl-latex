@@ -308,6 +308,8 @@ const CACHE = '/home/a/.cache/trmnl-latex'
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 
 type Machine = {
+  /** Holds back the picture of a formula with `slow` in it. */
+  slow?: Promise<void>
   clipboard?: { text: string }
   env?: Record<string, string>
   theme?: string
@@ -359,8 +361,9 @@ function machine(on: Parameters<TestBody>[1], setup: Machine = {}) {
     logs.push(e.text)
     return { value: undefined }
   })
-  on('process.run', ($, e) => {
+  on('process.run', async ($, e) => {
     runs.push({ argv: e.argv, stdin: e.init?.stdin })
+    if (e.init?.stdin?.includes('slow')) await setup.slow
     if (e.argv[0] === 'ghostty') {
       if (++colourReads <= (setup.colourRejects ?? 0)) throw new Error('the dispatch was abandoned')
       return { value: { ...DONE, stdout: 'font-size = 9\nforeground = #CDF2E3\n' } }
@@ -827,6 +830,30 @@ test('while Claude writes, the text shows typeset and reaches the engine unchang
   expect(got.slice(0, 2)).toEqual(chunks)
   await settle()
   expect(JSON.stringify(await row.drawn())).toContain('empty row')
+})
+
+test('a reply that arrives all at once shows before its last formula has a picture', async ($, on) => {
+  let finish = () => {}
+  machine(on, { slow: new Promise<void>(resolve => (finish = resolve)) })
+  on('session.surfaces', () => ({ value: ['terminal'] as const }))
+  on('ui.place', () => ({ value: { isPlaced: true, requestId: 'row' } }))
+  on('ui.render', { component: 'Placed' }, () => ({ type: 'Text', props: {}, children: ['empty row'] }))
+  const chunks = [said('The'), said(' first line\nhas $x^2$ here.\nThen $slow$ comes.\nEnd.')]
+  on('turn.step', async function* () {
+    yield* chunks
+    return { turnId: 't1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  const row = await $.ui.mount({ ...MESSAGE, plugin: 'trmnl-latex', component: 'Placed', props: { id: 'live-t1-0-0', plugin: 'trmnl-latex' } })
+  const stream = $.turn.step(STEP)[Symbol.asyncIterator]()
+  const first = stream.next()
+  await settle()
+  const drawn = JSON.stringify(await row.drawn())
+  expect(drawn).toContain('$x^2$')
+  expect(drawn).not.toContain('slow')
+  finish()
+  const got = [(await first).value, (await stream.next()).value]
+  expect(got).toEqual(chunks)
+  for (let one = await stream.next(); !one.done; one = await stream.next());
 })
 
 test('a reply cut short keeps the text that had arrived', async ($, on) => {

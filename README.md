@@ -48,6 +48,7 @@ Then restart Claude Code.
 | Copy a formula | Click it. This needs the fullscreen layout: `/tui fullscreen` |
 | Copy text with its formulas | Select it with the mouse, in the fullscreen layout too. A message says when the LaTeX is on the clipboard |
 | Ask a side question with typeset math | `/btw question`, as always. The pane keeps its own keys, follow-up questions and file reading |
+| Copy from a `/btw` answer | Click `⧉ copy` under the answer for all of it, or click one formula. Clicks need the fullscreen layout |
 | Make inline math larger | `/math-size 1.4` |
 | Make display math larger | `/math-size display 1.5` |
 | See the sizes | `/math-size` |
@@ -78,7 +79,7 @@ Change them in `/config`.
 - A selection gets its LaTeX when it lies in one reply and holds at least one word. When the same words stand in the reply twice, beside different formulas, the copy stays as Claude Code made it. To copy one formula alone, click it.
 - At the edge of a selection the plugin cannot always tell whether a formula was selected. Then it includes the formula.
 - Inline math in a table, a heading or a quote is Unicode text and cannot be clicked.
-- Formulas in the `/btw` pane cannot be clicked to copy.
+- After a tool call, Opus and Sonnet can send the whole text of a reply at once, with or without this plugin. The plugin then shows it line by line as its formulas are drawn, but it cannot show text before it arrives.
 - A `/btw` answer that needs to read files appears only when it is complete, and asking it costs one extra model request.
 - Math in `/btw` relies on the pane of Claude Code 2.1.357. In a version that changes that pane, the math may show as source.
 
